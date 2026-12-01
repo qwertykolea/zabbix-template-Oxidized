@@ -118,6 +118,8 @@ class TestZabbixTemplate(unittest.TestCase):
         self.assertEqual(len(dashboards), 1)
         dash = dashboards[0]
         self.assertEqual(dash["name"], "Oxidized Overview")
+        if "auto_start" in dash:
+            self.assertIn(dash["auto_start"], {"YES", "NO"})
         pages = dash["pages"]
         self.assertEqual(len(pages), 2)
 
