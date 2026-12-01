@@ -10,7 +10,7 @@
 
 1. **Oxidized `exec` hook** (`scripts/oxidized-zabbix-hook` -> `/usr/local/bin/oxidized-zabbix-hook`) вызывается на события `node_success`, `node_fail`, `post_store`, `nodes_done` и атомарно сохраняет состояние каждого устройства и статистику циклов в `/var/lib/oxidized-zabbix/`.
 2. **Коллектор для Zabbix Agent 2** (`scripts/oxidized-zabbix-collector` -> `/usr/local/bin/oxidized-zabbix-collector`) вызывается через `UserParameter=oxidized.status` и отдаёт компактный JSON со сводкой и состоянием всех узлов.
-3. **Универсальный шаблон Zabbix** ([`zabbix/template_oxidized.yaml`](zabbix/template_oxidized.yaml), схема экспорта `7.0` — поддерживается напрямую в Zabbix 7.0 и автоматически конвертируется при импорте в 7.4, 8.0 и 8.2) опрашивает master-метрику `oxidized.status` (`history: 0` — сырой JSON не сохраняется в БД), проверяет статус `systemd` юнита `oxidized.service` и через Low-Level Discovery (LLD) автоматически создаёт зависимые метрики и триггеры по каждому устройству.
+3. **Универсальный шаблон Zabbix** ([`zabbix/template_oxidized.yaml`](zabbix/template_oxidized.yaml), схема экспорта `7.0` — поддерживается напрямую в Zabbix 7.0 и автоматически конвертируется при импорте в 7.4, 8.0 и 8.2) опрашивает master-метрику `oxidized.status` (`history: 0` — сырой JSON не сохраняется в БД), проверяет статус `systemd` юнита `oxidized.service`, через Low-Level Discovery (LLD) автоматически создаёт зависимые метрики и триггеры по каждому устройству, а также включает 2-страничный дашборд **Oxidized Overview** (**Overview** + интерактивный **Devices**).
 
 ## Отслеживаемые события и приоритеты триггеров
 

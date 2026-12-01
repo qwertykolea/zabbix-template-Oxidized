@@ -103,6 +103,55 @@ class TestZabbixTemplate(unittest.TestCase):
         }
         self.assertTrue({"HIGH", "AVERAGE", "WARNING", "INFO"}.issubset(priorities))
 
+    def test_dashboards_layout_references_and_compatibility(self) -> None:
+        tpl = self.data["zabbix_export"]["templates"][0]
+        item_keys = {it["key"] for it in tpl["items"]}
+        allowed_types = {
+            "item",
+            "piechart",
+            "svggraph",
+            "problemsbysv",
+            "problems",
+            "itemnavigator",
+        }
+        dashboards = tpl.get("dashboards", [])
+        self.assertEqual(len(dashboards), 1)
+        dash = dashboards[0]
+        self.assertEqual(dash["name"], "Oxidized Overview")
+        pages = dash["pages"]
+        self.assertEqual(len(pages), 2)
+
+        refs: list[str] = []
+        for page in pages:
+            occupied: set[tuple[int, int]] = set()
+            for w in page["widgets"]:
+                self.assertIn(w["type"], allowed_types)
+                x = int(w.get("x", 0))
+                y = int(w.get("y", 0))
+                width = int(w["width"])
+                height = int(w["height"])
+                self.assertGreaterEqual(x, 0)
+                self.assertGreaterEqual(y, 0)
+                self.assertLessEqual(x + width, 72)
+                self.assertLessEqual(y + height, 64)
+                for cx in range(x, x + width):
+                    for cy in range(y, y + height):
+                        self.assertNotIn(
+                            (cx, cy),
+                            occupied,
+                            f"Widget overlap at ({cx},{cy}) on page {page['name']}",
+                        )
+                        occupied.add((cx, cy))
+
+                for f in w.get("fields", []):
+                    if f["name"] == "reference":
+                        refs.append(f["value"])
+                    if f["type"] == "ITEM":
+                        self.assertEqual(f["value"]["host"], tpl["template"])
+                        self.assertIn(f["value"]["key"], item_keys)
+
+        self.assertEqual(len(refs), len(set(refs)), "Duplicate widget references")
+
 
 class TestConfigPatcher(unittest.TestCase):
     def setUp(self) -> None:

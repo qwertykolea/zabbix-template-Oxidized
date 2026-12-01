@@ -10,7 +10,7 @@ This integration works without requiring `oxidized-web` or opening inbound Zabbi
 
 1. **Oxidized `exec` hook** (`scripts/oxidized-zabbix-hook` -> `/usr/local/bin/oxidized-zabbix-hook`) runs on `node_success`, `node_fail`, `post_store`, and `nodes_done`, atomically persisting per-node state and cycle telemetry under `/var/lib/oxidized-zabbix/`.
 2. **Zabbix Agent 2 collector** (`scripts/oxidized-zabbix-collector` -> `/usr/local/bin/oxidized-zabbix-collector`) is invoked via `UserParameter=oxidized.status` and outputs compact JSON with summary metrics and per-device state.
-3. **Universal Zabbix template** ([`zabbix/template_oxidized.yaml`](zabbix/template_oxidized.yaml), `7.0` export schema — natively supported by Zabbix 7.0 and automatically upgraded on import by Zabbix 7.4, 8.0, and 8.2) polls the master item `oxidized.status` (`history: 0`, so raw JSON is not stored in the DB), checks `systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState]`, and uses Low-Level Discovery (LLD) to automatically create per-device dependent items and severity-tiered triggers.
+3. **Universal Zabbix template** ([`zabbix/template_oxidized.yaml`](zabbix/template_oxidized.yaml), `7.0` export schema — natively supported by Zabbix 7.0 and automatically upgraded on import by Zabbix 7.4, 8.0, and 8.2) polls the master item `oxidized.status` (`history: 0`, so raw JSON is not stored in the DB), checks `systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState]`, uses Low-Level Discovery (LLD) to automatically create per-device dependent items and severity-tiered triggers, and includes a 2-page **Oxidized Overview** template dashboard (**Overview** + interactive **Devices** explorer).
 
 ## Monitored Events & Trigger Severities
 
