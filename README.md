@@ -30,16 +30,24 @@ This integration works without requiring `oxidized-web` or opening inbound Zabbi
 
 ### 1. Install on the Oxidized server (Ubuntu / Debian)
 
+**One-line install (without cloning the repository):**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main/install.sh | sudo bash
+```
+
+Non-interactive one-line install (accept auto-detected defaults):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main/install.sh | sudo bash -s -- --yes
+```
+
+Or install from a local git clone:
+
 ```bash
 git clone https://github.com/qwertykolea/zabbix-template-Oxidized.git
 cd zabbix-template-Oxidized
 sudo ./install.sh
-```
-
-Non-interactive mode (accept auto-detected defaults):
-
-```bash
-sudo ./install.sh --yes
 ```
 
 `install.sh` automatically:
@@ -91,5 +99,5 @@ journalctl -u oxidized -f
 ## Uninstall
 
 ```bash
-sudo ./uninstall.sh --oxidized-config /home/oxidized/.config/oxidized/config --purge-state
+curl -fsSL https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main/uninstall.sh | sudo bash -s -- --purge-state
 ```

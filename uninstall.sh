@@ -1,7 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Automated uninstaller for Oxidized -> Zabbix 7.4 monitoring
+# Supports both local checkout and standalone execution via curl | sudo bash.
+
+DEFAULT_REPO_RAW_URL="https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main"
+REPO_RAW_URL="${OXIDIZED_ZABBIX_REPO_URL:-${DEFAULT_REPO_RAW_URL}}"
+
+SRC_ENTRY="${BASH_SOURCE[0]:-}"
+if [[ -n "${SRC_ENTRY}" && -f "${SRC_ENTRY}" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${SRC_ENTRY}")" && pwd)"
+else
+  SCRIPT_DIR=""
+fi
+
+TMP_WORK_DIR=""
+cleanup() {
+  if [[ -n "${TMP_WORK_DIR}" && -d "${TMP_WORK_DIR}" ]]; then
+    rm -rf "${TMP_WORK_DIR}"
+  fi
+}
+trap cleanup EXIT
 
 OX_CONFIG=""
 OX_SERVICE="oxidized.service"
@@ -37,9 +56,33 @@ if [[ "${PURGE_STATE}" -eq 1 ]]; then
   log "Removed state directory ${STATE_DIR}"
 fi
 
+# Auto-detect Oxidized config if omitted
+if [[ -z "${OX_CONFIG}" ]]; then
+  svc_user="$(systemctl show -p User --value "${OX_SERVICE}" 2>/dev/null || true)"
+  ox_user="${svc_user:-oxidized}"
+  ox_home="$(getent passwd "${ox_user}" 2>/dev/null | cut -d: -f6 || echo "/home/${ox_user}")"
+  for candidate in "${ox_home}/.config/oxidized/config" "/etc/oxidized/config" "/root/.config/oxidized/config"; do
+    if [[ -f "${candidate}" ]]; then
+      OX_CONFIG="${candidate}"
+      break
+    fi
+  done
+fi
+
 if [[ -n "${OX_CONFIG}" && -f "${OX_CONFIG}" ]]; then
+  patcher="${SCRIPT_DIR}/scripts/oxidized-config-patch.py"
+  if [[ -z "${SCRIPT_DIR}" || ! -f "${patcher}" ]]; then
+    TMP_WORK_DIR="$(mktemp -d)"
+    patcher="${TMP_WORK_DIR}/oxidized-config-patch.py"
+    url="${REPO_RAW_URL%/}/scripts/oxidized-config-patch.py"
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL "${url}" -o "${patcher}"
+    else
+      python3 -c 'import sys,urllib.request; open(sys.argv[2],"wb").write(urllib.request.urlopen(sys.argv[1],timeout=30).read())' "${url}" "${patcher}"
+    fi
+  fi
   cp -a "${OX_CONFIG}" "${OX_CONFIG}.bak.uninstall.$(date +%Y%m%d%H%M%S)"
-  python3 "${SCRIPT_DIR}/scripts/oxidized-config-patch.py" remove "${OX_CONFIG}"
+  python3 "${patcher}" remove "${OX_CONFIG}"
 fi
 
 systemctl restart zabbix-agent2.service 2>/dev/null || warn "Could not restart zabbix-agent2.service"

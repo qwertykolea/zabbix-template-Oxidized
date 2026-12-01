@@ -30,16 +30,24 @@
 
 ### 1. Установка на сервер Oxidized (Ubuntu / Debian)
 
+**Быстрая установка одной командой (без скачивания git-репозитория):**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main/install.sh | sudo bash
+```
+
+Неинтерактивная установка одной командой (принять авто-определённые параметры):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main/install.sh | sudo bash -s -- --yes
+```
+
+Либо установка через клонирование репозитория:
+
 ```bash
 git clone https://github.com/qwertykolea/zabbix-template-Oxidized.git
 cd zabbix-template-Oxidized
 sudo ./install.sh
-```
-
-Неинтерактивный режим (принять авто-определённые параметры):
-
-```bash
-sudo ./install.sh --yes
 ```
 
 Скрипт `install.sh` автоматически:
@@ -91,5 +99,5 @@ journalctl -u oxidized -f
 ## Удаление
 
 ```bash
-sudo ./uninstall.sh --oxidized-config /home/oxidized/.config/oxidized/config --purge-state
+curl -fsSL https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main/uninstall.sh | sudo bash -s -- --purge-state
 ```

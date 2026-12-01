@@ -2,8 +2,26 @@
 set -euo pipefail
 
 # Automated installer for Oxidized -> Zabbix 7.4 monitoring (Ubuntu / Debian)
+# Supports both local git checkout and standalone execution via:
+#   curl -fsSL https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main/install.sh | sudo bash
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEFAULT_REPO_RAW_URL="https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main"
+REPO_RAW_URL="${OXIDIZED_ZABBIX_REPO_URL:-${DEFAULT_REPO_RAW_URL}}"
+
+SRC_ENTRY="${BASH_SOURCE[0]:-}"
+if [[ -n "${SRC_ENTRY}" && -f "${SRC_ENTRY}" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${SRC_ENTRY}")" && pwd)"
+else
+  SCRIPT_DIR=""
+fi
+
+TMP_WORK_DIR=""
+cleanup() {
+  if [[ -n "${TMP_WORK_DIR}" && -d "${TMP_WORK_DIR}" ]]; then
+    rm -rf "${TMP_WORK_DIR}"
+  fi
+}
+trap cleanup EXIT
 
 STATE_DIR="/var/lib/oxidized-zabbix"
 CONFIG_ENV_DIR="/etc/oxidized-zabbix"
@@ -28,6 +46,7 @@ die()  { err "$*"; exit 1; }
 usage() {
   cat <<'EOF'
 Usage: sudo ./install.sh [OPTIONS]
+   or: curl -fsSL https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main/install.sh | sudo bash -s -- [OPTIONS]
 
 Options:
   --oxidized-config PATH   Path to Oxidized config file (auto-detected if omitted)
@@ -38,6 +57,39 @@ Options:
   --yes, -y                Non-interactive mode (accept auto-detected defaults)
   -h, --help               Show this help
 EOF
+}
+
+fetch_file() {
+  local rel_path="$1"
+  local dest_path="$2"
+  local url="${REPO_RAW_URL%/}/${rel_path}"
+
+  mkdir -p "$(dirname "${dest_path}")"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "${url}" -o "${dest_path}"
+  else
+    python3 -c '
+import sys, urllib.request
+with urllib.request.urlopen(sys.argv[1], timeout=30) as resp:
+    data = resp.read()
+with open(sys.argv[2], "wb") as fh:
+    fh.write(data)
+' "${url}" "${dest_path}"
+  fi
+}
+
+prepare_source_tree() {
+  if [[ -n "${SCRIPT_DIR}" && -f "${SCRIPT_DIR}/scripts/oxidized-zabbix-hook" && -f "${SCRIPT_DIR}/zabbix/oxidized.conf" ]]; then
+    return 0
+  fi
+
+  TMP_WORK_DIR="$(mktemp -d)"
+  SCRIPT_DIR="${TMP_WORK_DIR}"
+  log "Downloading installer assets from ${REPO_RAW_URL}..."
+  fetch_file "scripts/oxidized-zabbix-hook" "${SCRIPT_DIR}/scripts/oxidized-zabbix-hook"
+  fetch_file "scripts/oxidized-zabbix-collector" "${SCRIPT_DIR}/scripts/oxidized-zabbix-collector"
+  fetch_file "scripts/oxidized-config-patch.py" "${SCRIPT_DIR}/scripts/oxidized-config-patch.py"
+  fetch_file "zabbix/oxidized.conf" "${SCRIPT_DIR}/zabbix/oxidized.conf"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -128,10 +180,20 @@ log "  State directory  : ${STATE_DIR}"
 log "  Zabbix agent user: ${ZBX_USER}:${ZBX_GROUP}"
 
 if [[ "${NON_INTERACTIVE}" -eq 0 ]]; then
-  read -r -p "Proceed with installation? [Y/n] " reply
-  reply="${reply:-Y}"
-  [[ "${reply}" =~ ^[Yy]$ ]] || die "Aborted by user."
+  if [[ -t 0 ]]; then
+    read -r -p "Proceed with installation? [Y/n] " reply
+    reply="${reply:-Y}"
+    [[ "${reply}" =~ ^[Yy]$ ]] || die "Aborted by user."
+  elif (exec </dev/tty) 2>/dev/null; then
+    read -r -p "Proceed with installation? [Y/n] " reply </dev/tty
+    reply="${reply:-Y}"
+    [[ "${reply}" =~ ^[Yy]$ ]] || die "Aborted by user."
+  else
+    log "No interactive TTY available; proceeding automatically."
+  fi
 fi
+
+prepare_source_tree
 
 # 1. Install hook and collector scripts
 log "Installing hook and collector scripts into ${BIN_DIR}..."
