@@ -1,0 +1,139 @@
+#!/usr/bin/python3
+"""Zabbix Agent 2 collector for Oxidized state files.
+
+Reads per-node state files and cycle telemetry from /var/lib/oxidized-zabbix
+and outputs a single JSON document consumed by Zabbix master item `oxidized.status`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+CONFIG_ENV_PATH = Path("/etc/oxidized-zabbix/config.env")
+DEFAULT_STATE_DIR = "/var/lib/oxidized-zabbix"
+
+
+def load_env_overrides() -> None:
+    """Load optional KEY=VALUE settings from /etc/oxidized-zabbix/config.env."""
+    if not CONFIG_ENV_PATH.is_file():
+        return
+    try:
+        for raw_line in CONFIG_ENV_PATH.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = val
+    except OSError:
+        pass
+
+
+def get_state_dir() -> Path:
+    return Path(os.environ.get("OXIDIZED_ZABBIX_STATE_DIR", DEFAULT_STATE_DIR))
+
+
+def read_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+    if not path.is_file():
+        return dict(default)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return dict(default)
+
+
+def collect(state_dir: Path) -> dict[str, Any]:
+    nodes_dir = state_dir / "nodes"
+    cycle_file = state_dir / "cycle.json"
+
+    cycle = read_json(
+        cycle_file,
+        {
+            "cycle_id": 0,
+            "cycle_started_ts": 0,
+            "last_cycle_done_ts": 0,
+            "last_cycle_duration": 0.0,
+        },
+    )
+
+    nodes: dict[str, dict[str, Any]] = {}
+    ok_nodes = 0
+    failed_nodes = 0
+    never_succeeded_nodes = 0
+
+    if nodes_dir.is_dir():
+        for path in sorted(nodes_dir.glob("*.json")):
+            data = read_json(path, {})
+            node_name = str(data.get("node", "")).strip()
+            if not node_name:
+                continue
+            status = int(data.get("status", 1))
+            last_success_ts = int(data.get("last_success_ts", 0))
+            if status == 0:
+                ok_nodes += 1
+            else:
+                failed_nodes += 1
+            if last_success_ts == 0:
+                never_succeeded_nodes += 1
+
+            nodes[node_name] = {
+                "node": node_name,
+                "ip": str(data.get("ip", "")),
+                "group": str(data.get("group", "default")),
+                "model": str(data.get("model", "")),
+                "status": status,
+                "status_text": str(data.get("status_text", "unknown")),
+                "err_type": str(data.get("err_type", "")),
+                "err_reason": str(data.get("err_reason", "")),
+                "consecutive_fails": int(data.get("consecutive_fails", 0)),
+                "last_event": str(data.get("last_event", "")),
+                "last_event_ts": int(data.get("last_event_ts", 0)),
+                "last_success_ts": last_success_ts,
+                "last_change_ts": int(data.get("last_change_ts", 0)),
+                "changes_count": int(data.get("changes_count", 0)),
+                "commitref": str(data.get("commitref", "")),
+                "job_time": float(data.get("job_time", 0.0)),
+            }
+
+    return {
+        "summary": {
+            "total_nodes": len(nodes),
+            "ok_nodes": ok_nodes,
+            "failed_nodes": failed_nodes,
+            "never_succeeded_nodes": never_succeeded_nodes,
+            "cycle_id": int(cycle.get("cycle_id", 0)),
+            "last_cycle_done_ts": int(cycle.get("last_cycle_done_ts", 0)),
+            "last_cycle_duration": float(cycle.get("last_cycle_duration", 0.0)),
+            "collector_ts": int(time.time()),
+        },
+        "nodes": nodes,
+    }
+
+
+def main() -> int:
+    load_env_overrides()
+    state_dir = get_state_dir()
+    if not state_dir.exists():
+        print(
+            f"State directory does not exist: {state_dir}",
+            file=sys.stderr,
+        )
+        return 1
+
+    payload = collect(state_dir)
+    print(json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

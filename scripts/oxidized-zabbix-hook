@@ -1,0 +1,251 @@
+#!/usr/bin/python3
+"""Oxidized exec hook handler for Zabbix monitoring.
+
+Persists per-node backup states and cycle telemetry atomically under
+/var/lib/oxidized-zabbix so Zabbix Agent 2 can poll them without needing
+oxidized-web or zabbix_sender.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+CONFIG_ENV_PATH = Path("/etc/oxidized-zabbix/config.env")
+DEFAULT_STATE_DIR = "/var/lib/oxidized-zabbix"
+STATUS_MAP = {
+    "success": 0,
+    "fail": 1,
+    "no_connection": 2,
+    "timelimit": 3,
+}
+MAX_ERR_REASON_LEN = 512
+STALE_CYCLE_THRESHOLD = 3
+
+
+def load_env_overrides() -> None:
+    """Load optional KEY=VALUE settings from /etc/oxidized-zabbix/config.env."""
+    if not CONFIG_ENV_PATH.is_file():
+        return
+    try:
+        for raw_line in CONFIG_ENV_PATH.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = val
+    except OSError:
+        pass
+
+
+def get_state_dir() -> Path:
+    return Path(os.environ.get("OXIDIZED_ZABBIX_STATE_DIR", DEFAULT_STATE_DIR))
+
+
+def safe_float(value: str, default: float = 0.0) -> float:
+    try:
+        return round(float(value), 3)
+    except (TypeError, ValueError):
+        return default
+
+
+def clean_model_name(model_name: str) -> str:
+    prefix = "Oxidized::Models::"
+    if model_name.startswith(prefix):
+        return model_name[len(prefix) :]
+    return model_name
+
+
+def node_filename(node_name: str) -> str:
+    digest = hashlib.sha256(node_name.encode("utf-8")).hexdigest()
+    return f"{digest}.json"
+
+
+def read_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+    if not path.is_file():
+        return dict(default)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return dict(default)
+
+
+def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".tmp_", suffix=".json", dir=str(path.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, separators=(",", ":"), ensure_ascii=False)
+            fh.write("\n")
+        os.chmod(tmp_path, 0o640)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def default_cycle() -> dict[str, Any]:
+    return {
+        "cycle_id": 0,
+        "cycle_started_ts": 0,
+        "last_cycle_done_ts": 0,
+        "last_cycle_duration": 0.0,
+    }
+
+
+def handle_node_event(
+    event: str, nodes_dir: Path, cycle_file: Path, now: int
+) -> None:
+    node_name = os.environ.get("OX_NODE_NAME", "").strip()
+    if not node_name:
+        return
+
+    cycle = read_json(cycle_file, default_cycle())
+    current_cycle_id = int(cycle.get("cycle_id", 0))
+    if int(cycle.get("cycle_started_ts", 0)) == 0:
+        cycle["cycle_started_ts"] = now
+        write_json_atomic(cycle_file, cycle)
+
+    node_path = nodes_dir / node_filename(node_name)
+    existing = read_json(node_path, {})
+
+    job_status = os.environ.get("OX_JOB_STATUS", "").strip().lower()
+    job_time = safe_float(os.environ.get("OX_JOB_TIME", ""), 0.0)
+    node_ip = os.environ.get("OX_NODE_IP", "").strip()
+    node_group = os.environ.get("OX_NODE_GROUP", "").strip() or "default"
+    node_model = clean_model_name(os.environ.get("OX_NODE_MODEL", "").strip())
+
+    record: dict[str, Any] = {
+        "node": node_name,
+        "ip": node_ip,
+        "group": node_group,
+        "model": node_model or existing.get("model", ""),
+        "status": int(existing.get("status", 0)),
+        "status_text": str(existing.get("status_text", "unknown")),
+        "err_type": str(existing.get("err_type", "")),
+        "err_reason": str(existing.get("err_reason", "")),
+        "consecutive_fails": int(existing.get("consecutive_fails", 0)),
+        "last_event": event,
+        "last_event_ts": now,
+        "last_success_ts": int(existing.get("last_success_ts", 0)),
+        "last_change_ts": int(existing.get("last_change_ts", 0)),
+        "changes_count": int(existing.get("changes_count", 0)),
+        "commitref": str(existing.get("commitref", "")),
+        "job_time": job_time if job_time > 0 else float(existing.get("job_time", 0.0)),
+        "last_cycle_id": current_cycle_id + 1,
+    }
+
+    if event == "node_success":
+        record["status"] = 0
+        record["status_text"] = "success"
+        record["err_type"] = ""
+        record["err_reason"] = ""
+        record["consecutive_fails"] = 0
+        record["last_success_ts"] = now
+        record["job_time"] = job_time
+    elif event == "post_store":
+        record["status"] = 0
+        record["status_text"] = "success"
+        record["err_type"] = ""
+        record["err_reason"] = ""
+        record["consecutive_fails"] = 0
+        if record["last_success_ts"] == 0:
+            record["last_success_ts"] = now
+        record["last_change_ts"] = now
+        record["changes_count"] = int(existing.get("changes_count", 0)) + 1
+        commitref = os.environ.get("OX_REPO_COMMITREF", "").strip()
+        if commitref:
+            record["commitref"] = commitref
+    elif event == "node_fail":
+        status_code = STATUS_MAP.get(job_status, 1)
+        err_type = os.environ.get("OX_ERR_TYPE", "").strip()
+        err_reason = os.environ.get("OX_ERR_REASON", "").strip()
+        if len(err_reason) > MAX_ERR_REASON_LEN:
+            err_reason = err_reason[: MAX_ERR_REASON_LEN - 3] + "..."
+        record["status"] = status_code
+        record["status_text"] = job_status or "fail"
+        record["err_type"] = err_type
+        record["err_reason"] = err_reason
+        record["consecutive_fails"] = int(existing.get("consecutive_fails", 0)) + 1
+        record["job_time"] = job_time
+
+    write_json_atomic(node_path, record)
+
+
+def handle_nodes_done(nodes_dir: Path, cycle_file: Path, now: int) -> None:
+    cycle = read_json(cycle_file, default_cycle())
+    cycle_id = int(cycle.get("cycle_id", 0)) + 1
+    started_ts = int(cycle.get("cycle_started_ts", 0))
+    duration = round(max(0, now - started_ts), 3) if started_ts > 0 else 0.0
+
+    new_cycle = {
+        "cycle_id": cycle_id,
+        "cycle_started_ts": 0,
+        "last_cycle_done_ts": now,
+        "last_cycle_duration": float(duration),
+    }
+    write_json_atomic(cycle_file, new_cycle)
+
+    if cycle_id >= STALE_CYCLE_THRESHOLD and nodes_dir.is_dir():
+        for path in nodes_dir.glob("*.json"):
+            data = read_json(path, {})
+            node_cycle = int(data.get("last_cycle_id", cycle_id))
+            if (cycle_id - node_cycle) >= STALE_CYCLE_THRESHOLD:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+def main() -> int:
+    load_env_overrides()
+    event = os.environ.get("OX_EVENT", "").strip()
+    if not event:
+        return 0
+
+    state_dir = get_state_dir()
+    nodes_dir = state_dir / "nodes"
+    cycle_file = state_dir / "cycle.json"
+    lock_file = state_dir / ".lock"
+
+    state_dir.mkdir(parents=True, exist_ok=True)
+    nodes_dir.mkdir(parents=True, exist_ok=True)
+
+    now = int(time.time())
+    lock_fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o640)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        if event in ("node_success", "node_fail", "post_store"):
+            handle_node_event(event, nodes_dir, cycle_file, now)
+        elif event == "nodes_done":
+            handle_nodes_done(nodes_dir, cycle_file, now)
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
