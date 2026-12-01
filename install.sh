@@ -179,18 +179,10 @@ log "  Oxidized config  : ${OX_CONFIG}"
 log "  State directory  : ${STATE_DIR}"
 log "  Zabbix agent user: ${ZBX_USER}:${ZBX_GROUP}"
 
-if [[ "${NON_INTERACTIVE}" -eq 0 ]]; then
-  if [[ -t 0 ]]; then
-    read -r -p "Proceed with installation? [Y/n] " reply
-    reply="${reply:-Y}"
-    [[ "${reply}" =~ ^[Yy]$ ]] || die "Aborted by user."
-  elif (exec </dev/tty) 2>/dev/null; then
-    read -r -p "Proceed with installation? [Y/n] " reply </dev/tty
-    reply="${reply:-Y}"
-    [[ "${reply}" =~ ^[Yy]$ ]] || die "Aborted by user."
-  else
-    log "No interactive TTY available; proceeding automatically."
-  fi
+if [[ "${NON_INTERACTIVE}" -eq 0 && -t 0 ]]; then
+  read -r -p "Proceed with installation? [Y/n] " reply
+  reply="${reply:-Y}"
+  [[ "${reply}" =~ ^[Yy]$ ]] || die "Aborted by user."
 fi
 
 prepare_source_tree
