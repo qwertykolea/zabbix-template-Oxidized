@@ -1,8 +1,8 @@
-# Zabbix 7.4 Template & Integration for Oxidized
+# Zabbix Template & Integration for Oxidized
 
 **Language:** **English** | [Русский](README.ru.md)
 
-A production-ready monitoring integration for **Oxidized** (native Linux `systemd` deployment on Ubuntu/Debian) using **Zabbix Agent 2 (Passive)** and **Zabbix 7.4**.
+A production-ready monitoring integration for **Oxidized** (native Linux `systemd` deployment on Ubuntu/Debian) using **Zabbix Agent 2 (Passive)**, compatible with **Zabbix 7.0, 7.4, 8.0, and 8.2**.
 
 ## Architecture
 
@@ -10,7 +10,7 @@ This integration works without requiring `oxidized-web` or opening inbound Zabbi
 
 1. **Oxidized `exec` hook** (`scripts/oxidized-zabbix-hook` -> `/usr/local/bin/oxidized-zabbix-hook`) runs on `node_success`, `node_fail`, `post_store`, and `nodes_done`, atomically persisting per-node state and cycle telemetry under `/var/lib/oxidized-zabbix/`.
 2. **Zabbix Agent 2 collector** (`scripts/oxidized-zabbix-collector` -> `/usr/local/bin/oxidized-zabbix-collector`) is invoked via `UserParameter=oxidized.status` and outputs compact JSON with summary metrics and per-device state.
-3. **Zabbix 7.4 template** ([`zabbix/template_oxidized_zabbix74.yaml`](zabbix/template_oxidized_zabbix74.yaml)) polls the master item `oxidized.status` (`history: 0`, so raw JSON is not stored in the DB), checks `systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState]`, and uses Low-Level Discovery (LLD) to automatically create per-device dependent items and severity-tiered triggers.
+3. **Universal Zabbix template** ([`zabbix/template_oxidized.yaml`](zabbix/template_oxidized.yaml), `7.0` export schema — natively supported by Zabbix 7.0 and automatically upgraded on import by Zabbix 7.4, 8.0, and 8.2) polls the master item `oxidized.status` (`history: 0`, so raw JSON is not stored in the DB), checks `systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState]`, and uses Low-Level Discovery (LLD) to automatically create per-device dependent items and severity-tiered triggers.
 
 ## Monitored Events & Trigger Severities
 
@@ -66,10 +66,10 @@ Available installer flags:
 - `--no-restart` — skip restarting services
 - `--yes`, `-y` — non-interactive mode
 
-### 2. Import the template on Zabbix 7.4 Server
+### 2. Import the template on Zabbix Server (7.0 / 7.4 / 8.0 / 8.2)
 
 1. In the Zabbix Web UI, go to **Data collection -> Templates -> Import**.
-2. Select [`zabbix/template_oxidized_zabbix74.yaml`](zabbix/template_oxidized_zabbix74.yaml) and click **Import**.
+2. Select [`zabbix/template_oxidized.yaml`](zabbix/template_oxidized.yaml) and click **Import**.
 3. Open your Oxidized Linux host (**Data collection -> Hosts**) and link the template **`Oxidized by Zabbix agent 2`**.
 
 ## Template Macros

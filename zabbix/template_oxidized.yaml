@@ -1,5 +1,5 @@
 zabbix_export:
-  version: '7.4'
+  version: '7.0'
   template_groups:
     - uuid: 7a9f2d4b8c1e4f3a9d2e5b6c8a1f3e01
       name: Templates/Applications
@@ -9,27 +9,13 @@ zabbix_export:
       name: Oxidized by Zabbix agent 2
       description: |
         Monitors Oxidized network configuration backup service and per-device backup health via Zabbix agent 2.
+        Compatible with Zabbix 7.0, 7.4, 8.0, and 8.2.
 
         Features:
-        - Systemd service state check (`oxidized.service`)
-        - Backup cycle completion & stall detection (`nodes_done`)
+        - Systemd service state check (oxidized.service)
+        - Backup cycle completion and stall detection (nodes_done)
         - Low-level discovery (LLD) of all Oxidized-managed network devices
         - Per-device backup status, failure reason, consecutive failure counter, outdated backup age, slow fetch duration, and configuration change notifications
-      wizard_ready: 'YES'
-      readme: |
-        ## Overview
-        Monitors Oxidized backup server and every managed network device using Zabbix agent 2 (`oxidized.status` UserParameter + `systemd.unit.info`).
-
-        ## Setup on the Oxidized server
-        Run `sudo ./install.sh` from the `zabbix-template-Oxidized` repository on the Oxidized host (Debian/Ubuntu).
-        The installer deploys the Oxidized `exec` hook, collector script, Zabbix agent 2 `UserParameter`, and restarts `zabbix-agent2` and `oxidized`.
-
-        ## Macros
-        - `{$OXIDIZED.SERVICE.NAME}`: Systemd unit name (default: `oxidized.service`)
-        - `{$OXIDIZED.CYCLE.MAX_AGE}`: Seconds without a completed `nodes_done` cycle before alerting (default: `7200`)
-        - `{$OXIDIZED.BACKUP.MAX_AGE}`: Seconds since last successful device backup before alerting (default: `86400`)
-        - `{$OXIDIZED.FAIL.CONSECUTIVE}`: Consecutive failed cycles required to fire device failure alert (default: `1`)
-        - `{$OXIDIZED.JOB.MAX_TIME}`: Device fetch duration threshold in seconds (default: `180`)
       groups:
         - name: Templates/Applications
       items:
@@ -338,6 +324,8 @@ zabbix_export:
               tags:
                 - tag: component
                   value: node
+                - tag: ox_group
+                  value: '{#OX.GROUP}'
             - uuid: 4b2c3d4e5f6a4b7c8d9e0f1a2b3c4d05
               name: 'Node [{#OX.NODE}]: Last successful backup'
               type: DEPENDENT
@@ -384,6 +372,8 @@ zabbix_export:
               tags:
                 - tag: component
                   value: node
+                - tag: ox_group
+                  value: '{#OX.GROUP}'
             - uuid: 4b2c3d4e5f6a4b7c8d9e0f1a2b3c4d07
               name: 'Node [{#OX.NODE}]: Config changes counter'
               type: DEPENDENT

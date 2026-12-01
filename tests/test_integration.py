@@ -36,15 +36,25 @@ def load_script_module(name: str, path: Path):
 
 class TestZabbixTemplate(unittest.TestCase):
     def setUp(self) -> None:
-        self.template_path = REPO_ROOT / "zabbix" / "template_oxidized_zabbix74.yaml"
+        self.template_path = REPO_ROOT / "zabbix" / "template_oxidized.yaml"
         self.data = yaml.safe_load(self.template_path.read_text(encoding="utf-8"))
 
-    def test_template_structure_and_version(self) -> None:
+    def test_template_structure_and_cross_version_compatibility(self) -> None:
         export = self.data["zabbix_export"]
-        self.assertEqual(export["version"], "7.4")
+        # Use 7.0 schema so 7.0, 7.4, 8.0, and 8.2 can all import it cleanly.
+        self.assertEqual(export["version"], "7.0")
         self.assertEqual(len(export["templates"]), 1)
         tpl = export["templates"][0]
         self.assertEqual(tpl["template"], "Oxidized by Zabbix agent 2")
+        # 7.4+ Host Wizard fields must be absent for Zabbix 7.0 compatibility.
+        self.assertNotIn("wizard_ready", tpl)
+        self.assertNotIn("readme", tpl)
+
+    def test_lld_macros_valid(self) -> None:
+        allowed_lld_macros = {"{#OX.NODE}", "{#OX.IP}", "{#OX.GROUP}", "{#OX.MODEL}"}
+        raw_text = self.template_path.read_text(encoding="utf-8")
+        found = set(re.findall(r"\{#[A-Z0-9_.]+\}", raw_text))
+        self.assertEqual(found, allowed_lld_macros)
 
     def test_all_uuids_valid_and_unique(self) -> None:
         uuids: list[str] = []
@@ -267,7 +277,7 @@ class TestLineEndings(unittest.TestCase):
             REPO_ROOT / "scripts" / "oxidized-zabbix-collector",
             REPO_ROOT / "scripts" / "oxidized-config-patch.py",
             REPO_ROOT / "zabbix" / "oxidized.conf",
-            REPO_ROOT / "zabbix" / "template_oxidized_zabbix74.yaml",
+            REPO_ROOT / "zabbix" / "template_oxidized.yaml",
         ]
         for path in targets:
             raw = path.read_bytes()

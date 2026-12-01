@@ -263,8 +263,8 @@ else
   log "Skipping service restarts (--no-restart specified)."
 fi
 
-log "Next step: import zabbix/template_oxidized_zabbix74.yaml in Zabbix UI (Data collection -> Templates -> Import)"
-log "and link 'Oxidized by Zabbix agent 2' to this Linux host."
+log "Next step: import zabbix/template_oxidized.yaml in Zabbix UI (Data collection -> Templates -> Import)"
+log "and link 'Oxidized by Zabbix agent 2' to this Linux host (supports Zabbix 7.0, 7.4, 8.0, 8.2)."
 if [[ "${OX_SERVICE}" != "oxidized.service" ]]; then
   log "Note: set host macro {\$OXIDIZED.SERVICE.NAME} = ${OX_SERVICE} on the host in Zabbix."
 fi

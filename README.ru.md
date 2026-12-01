@@ -1,8 +1,8 @@
-# Шаблон Zabbix 7.4 и интеграция для Oxidized
+# Шаблон Zabbix и интеграция для Oxidized
 
 **Язык:** [English](README.md) | **Русский**
 
-Готовое решение для мониторинга **Oxidized** (нативная установка с `systemd` на Ubuntu / Debian) через **Zabbix Agent 2 (Passive)** и **Zabbix 7.4**.
+Готовое решение для мониторинга **Oxidized** (нативная установка с `systemd` на Ubuntu / Debian) через **Zabbix Agent 2 (Passive)**, совместимое с **Zabbix 7.0, 7.4, 8.0 и 8.2**.
 
 ## Архитектура
 
@@ -10,7 +10,7 @@
 
 1. **Oxidized `exec` hook** (`scripts/oxidized-zabbix-hook` -> `/usr/local/bin/oxidized-zabbix-hook`) вызывается на события `node_success`, `node_fail`, `post_store`, `nodes_done` и атомарно сохраняет состояние каждого устройства и статистику циклов в `/var/lib/oxidized-zabbix/`.
 2. **Коллектор для Zabbix Agent 2** (`scripts/oxidized-zabbix-collector` -> `/usr/local/bin/oxidized-zabbix-collector`) вызывается через `UserParameter=oxidized.status` и отдаёт компактный JSON со сводкой и состоянием всех узлов.
-3. **Шаблон Zabbix 7.4** ([`zabbix/template_oxidized_zabbix74.yaml`](zabbix/template_oxidized_zabbix74.yaml)) опрашивает master-метрику `oxidized.status` (`history: 0` — сырой JSON не сохраняется в БД), проверяет статус `systemd` юнита `oxidized.service` и через Low-Level Discovery (LLD) автоматически создаёт зависимые метрики и триггеры по каждому устройству.
+3. **Универсальный шаблон Zabbix** ([`zabbix/template_oxidized.yaml`](zabbix/template_oxidized.yaml), схема экспорта `7.0` — поддерживается напрямую в Zabbix 7.0 и автоматически конвертируется при импорте в 7.4, 8.0 и 8.2) опрашивает master-метрику `oxidized.status` (`history: 0` — сырой JSON не сохраняется в БД), проверяет статус `systemd` юнита `oxidized.service` и через Low-Level Discovery (LLD) автоматически создаёт зависимые метрики и триггеры по каждому устройству.
 
 ## Отслеживаемые события и приоритеты триггеров
 
@@ -66,10 +66,10 @@ sudo ./install.sh
 - `--no-restart` — не перезапускать сервисы после установки
 - `--yes`, `-y` — неинтерактивный режим
 
-### 2. Импорт шаблона на сервер Zabbix 7.4
+### 2. Импорт шаблона на сервер Zabbix (7.0 / 7.4 / 8.0 / 8.2)
 
 1. В веб-интерфейсе Zabbix откройте **Data collection -> Templates -> Import**.
-2. Выберите файл [`zabbix/template_oxidized_zabbix74.yaml`](zabbix/template_oxidized_zabbix74.yaml) и нажмите **Import**.
+2. Выберите файл [`zabbix/template_oxidized.yaml`](zabbix/template_oxidized.yaml) и нажмите **Import**.
 3. Откройте Linux-хост сервера Oxidized (**Data collection -> Hosts**) и привяжите шаблон **`Oxidized by Zabbix agent 2`**.
 
 ## Макросы шаблона
