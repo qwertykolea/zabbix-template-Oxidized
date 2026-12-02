@@ -12,10 +12,12 @@ zabbix_export:
         Compatible with Zabbix 7.0, 7.4, 8.0, and 8.2.
 
         Features:
-        - Systemd service state check (oxidized.service)
-        - Backup cycle completion and stall detection (nodes_done)
-        - Low-level discovery (LLD) of all Oxidized-managed network devices
-        - Per-device backup status, failure reason, consecutive failure counter, outdated backup age, slow fetch duration, and configuration change notifications
+        - Oxidized software version tracking
+        - Systemd service state, availability, and restart flap detection
+        - Collector health and corrupt state-file detection
+        - Host-side age calculation for cycle stall and outdated backup detection (immune to clock skew)
+        - Low-level discovery (LLD) of all Oxidized-managed network devices with group-level context macro support
+        - Built-in 2-page Oxidized Overview dashboard
       groups:
         - name: Templates/Applications
       items:
@@ -26,10 +28,27 @@ zabbix_export:
           history: '0'
           trends: '0'
           value_type: TEXT
+          timeout: 10s
           description: 'Master JSON payload collected from /var/lib/oxidized-zabbix by oxidized-zabbix-collector.'
           tags:
             - tag: component
               value: raw
+        - uuid: 1e7a2b3c4d5e4f6a8b9c0d1e2f3a4b11
+          name: 'Oxidized: Version'
+          key: oxidized.version
+          delay: 1h
+          history: 31d
+          trends: '0'
+          value_type: CHAR
+          timeout: 10s
+          description: 'Installed Oxidized version reported by oxidized --version.'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          tags:
+            - tag: component
+              value: system
         - uuid: 1e7a2b3c4d5e4f6a8b9c0d1e2f3a4b02
           name: 'Oxidized: Service ActiveState'
           key: 'systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState]'
@@ -53,6 +72,94 @@ zabbix_export:
               opdata: 'State: {ITEM.LASTVALUE1}'
               priority: HIGH
               description: 'The Oxidized systemd service is not in active state. Automatic device configuration backups are stopped.'
+              tags:
+                - tag: scope
+                  value: availability
+            - uuid: 2f8b3c4d5e6f4a7b9c0d1e2f3a4b5c05
+              expression: 'nodata(/Oxidized by Zabbix agent 2/systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState],{$OXIDIZED.COLLECTOR.NODATA})=1'
+              name: 'Oxidized: Service status data is missing'
+              priority: HIGH
+              description: 'No systemd status data has been received for {$OXIDIZED.SERVICE.NAME} within {$OXIDIZED.COLLECTOR.NODATA}. Check Zabbix agent 2 and the unit name macro.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 1e7a2b3c4d5e4f6a8b9c0d1e2f3a4b12
+          name: 'Oxidized: Service restarts'
+          key: 'systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",NRestarts,Service]'
+          delay: 1m
+          history: 31d
+          value_type: UNSIGNED
+          description: 'Cumulative restart counter of the Oxidized systemd service.'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          tags:
+            - tag: component
+              value: service
+          triggers:
+            - uuid: 2f8b3c4d5e6f4a7b9c0d1e2f3a4b5c06
+              expression: '(last(/Oxidized by Zabbix agent 2/systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",NRestarts,Service])-min(/Oxidized by Zabbix agent 2/systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",NRestarts,Service],15m))>={$OXIDIZED.SERVICE.MAX_RESTARTS}'
+              name: 'Oxidized: Service {$OXIDIZED.SERVICE.NAME} is restarting frequently'
+              opdata: 'Total restarts: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'Oxidized service has restarted at least {$OXIDIZED.SERVICE.MAX_RESTARTS} times in the last 15 minutes.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 1e7a2b3c4d5e4f6a8b9c0d1e2f3a4b09
+          name: 'Oxidized: Collector timestamp'
+          type: DEPENDENT
+          key: oxidized.collector.ts
+          history: 7d
+          trends: '0'
+          value_type: UNSIGNED
+          units: unixtime
+          description: 'Unix timestamp when oxidized-zabbix-collector last produced valid state JSON.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.summary.collector_ts
+          master_item:
+            key: oxidized.status
+          tags:
+            - tag: component
+              value: collector
+          triggers:
+            - uuid: 2f8b3c4d5e6f4a7b9c0d1e2f3a4b5c07
+              expression: 'nodata(/Oxidized by Zabbix agent 2/oxidized.collector.ts,{$OXIDIZED.COLLECTOR.NODATA})=1'
+              name: 'Oxidized: Collector data is missing (nodata for {$OXIDIZED.COLLECTOR.NODATA})'
+              priority: HIGH
+              description: 'No data has been received from oxidized-zabbix-collector within {$OXIDIZED.COLLECTOR.NODATA}. Check zabbix-agent2, permissions on /var/lib/oxidized-zabbix, and Python.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 1e7a2b3c4d5e4f6a8b9c0d1e2f3a4b10
+          name: 'Oxidized: Corrupt state files'
+          type: DEPENDENT
+          key: oxidized.state.corrupt_files
+          history: 31d
+          value_type: UNSIGNED
+          description: 'Number of malformed node state files skipped by oxidized-zabbix-collector.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.summary.corrupt_files
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 10m
+          master_item:
+            key: oxidized.status
+          tags:
+            - tag: component
+              value: collector
+          triggers:
+            - uuid: 2f8b3c4d5e6f4a7b9c0d1e2f3a4b5c08
+              expression: 'last(/Oxidized by Zabbix agent 2/oxidized.state.corrupt_files)>0'
+              name: 'Oxidized: Corrupt state files detected'
+              opdata: 'Corrupt files: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'One or more node state files in /var/lib/oxidized-zabbix/nodes could not be parsed and were skipped.'
               tags:
                 - tag: scope
                   value: availability
@@ -148,18 +255,6 @@ zabbix_export:
             - tag: component
               value: cycle
           triggers:
-            - uuid: 2f8b3c4d5e6f4a7b9c0d1e2f3a4b5c03
-              expression: 'last(/Oxidized by Zabbix agent 2/oxidized.cycle.last_done)>0 and (now()-last(/Oxidized by Zabbix agent 2/oxidized.cycle.last_done))>{$OXIDIZED.CYCLE.MAX_AGE}'
-              name: 'Oxidized: Backup cycle stalled (no nodes_done for > {$OXIDIZED.CYCLE.MAX_AGE}s)'
-              opdata: 'Last cycle: {ITEM.LASTVALUE1}'
-              priority: HIGH
-              description: 'Oxidized has not completed a full backup cycle (nodes_done) within the expected window. The worker may be hung or overloaded.'
-              dependencies:
-                - name: 'Oxidized: Service {$OXIDIZED.SERVICE.NAME} is not active'
-                  expression: 'last(/Oxidized by Zabbix agent 2/systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState])<>"active"'
-              tags:
-                - tag: scope
-                  value: performance
             - uuid: 2f8b3c4d5e6f4a7b9c0d1e2f3a4b5c04
               expression: 'max(/Oxidized by Zabbix agent 2/oxidized.cycle.last_done,{$OXIDIZED.CYCLE.MAX_AGE})=0 and nodata(/Oxidized by Zabbix agent 2/oxidized.cycle.last_done,{$OXIDIZED.CYCLE.MAX_AGE})=0'
               name: 'Oxidized: No backup cycle has completed yet'
@@ -171,6 +266,39 @@ zabbix_export:
               tags:
                 - tag: scope
                   value: notice
+        - uuid: 1e7a2b3c4d5e4f6a8b9c0d1e2f3a4b13
+          name: 'Oxidized: Last cycle age'
+          type: DEPENDENT
+          key: oxidized.cycle.last_age
+          history: 31d
+          value_type: UNSIGNED
+          units: s
+          description: 'Elapsed time in seconds since the last completed Oxidized nodes_done cycle (computed on Oxidized host).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.summary.last_cycle_age
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 10m
+          master_item:
+            key: oxidized.status
+          tags:
+            - tag: component
+              value: cycle
+          triggers:
+            - uuid: 2f8b3c4d5e6f4a7b9c0d1e2f3a4b5c03
+              expression: 'last(/Oxidized by Zabbix agent 2/oxidized.cycle.last_done)>0 and last(/Oxidized by Zabbix agent 2/oxidized.cycle.last_age)>{$OXIDIZED.CYCLE.MAX_AGE}'
+              name: 'Oxidized: Backup cycle stalled (no nodes_done for > {$OXIDIZED.CYCLE.MAX_AGE}s)'
+              opdata: 'Age: {ITEM.LASTVALUE2}'
+              priority: HIGH
+              description: 'Oxidized has not completed a full backup cycle (nodes_done) within the expected window. The worker may be hung or overloaded.'
+              dependencies:
+                - name: 'Oxidized: Service {$OXIDIZED.SERVICE.NAME} is not active'
+                  expression: 'last(/Oxidized by Zabbix agent 2/systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState])<>"active"'
+              tags:
+                - tag: scope
+                  value: performance
         - uuid: 1e7a2b3c4d5e4f6a8b9c0d1e2f3a4b07
           name: 'Oxidized: Last cycle duration'
           type: DEPENDENT
@@ -233,6 +361,8 @@ zabbix_export:
                 operator: NOT_MATCHES_REGEX
                 formulaid: D
           lifetime: '{$OXIDIZED.LLD.LIFETIME}'
+          enabled_lifetime: '{$OXIDIZED.LLD.DISABLE_AFTER}'
+          enabled_lifetime_type: DISABLE_AFTER
           description: 'Discovers network devices tracked by Oxidized.'
           item_prototypes:
             - uuid: 4b2c3d4e5f6a4b7c8d9e0f1a2b3c4d01
@@ -249,6 +379,9 @@ zabbix_export:
                   parameters:
                     - '$.nodes["{#OX.NODE}"].status'
                   error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
               master_item:
                 key: oxidized.status
               tags:
@@ -324,8 +457,6 @@ zabbix_export:
               tags:
                 - tag: component
                   value: node
-                - tag: ox_group
-                  value: '{#OX.GROUP}'
             - uuid: 4b2c3d4e5f6a4b7c8d9e0f1a2b3c4d05
               name: 'Node [{#OX.NODE}]: Last successful backup'
               type: DEPENDENT
@@ -339,6 +470,29 @@ zabbix_export:
                 - type: JSONPATH
                   parameters:
                     - '$.nodes["{#OX.NODE}"].last_success_ts'
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: oxidized.status
+              tags:
+                - tag: component
+                  value: node
+                - tag: ox_group
+                  value: '{#OX.GROUP}'
+            - uuid: 4b2c3d4e5f6a4b7c8d9e0f1a2b3c4d10
+              name: 'Node [{#OX.NODE}]: Last successful backup age'
+              type: DEPENDENT
+              key: 'oxidized.node.last_success_age["{#OX.NODE}"]'
+              history: 31d
+              value_type: UNSIGNED
+              units: s
+              description: 'Seconds elapsed since the last successful backup for {#OX.NODE} (computed on Oxidized host).'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.nodes["{#OX.NODE}"].last_success_age'
                   error_handler: DISCARD_VALUE
                 - type: DISCARD_UNCHANGED_HEARTBEAT
                   parameters:
@@ -374,6 +528,29 @@ zabbix_export:
                   value: node
                 - tag: ox_group
                   value: '{#OX.GROUP}'
+            - uuid: 4b2c3d4e5f6a4b7c8d9e0f1a2b3c4d11
+              name: 'Node [{#OX.NODE}]: Last config change age'
+              type: DEPENDENT
+              key: 'oxidized.node.last_change_age["{#OX.NODE}"]'
+              history: 7d
+              value_type: UNSIGNED
+              units: s
+              description: 'Seconds elapsed since the last stored config change for {#OX.NODE} (computed on Oxidized host).'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.nodes["{#OX.NODE}"].last_change_age'
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 10m
+              master_item:
+                key: oxidized.status
+              tags:
+                - tag: component
+                  value: node
+                - tag: ox_group
+                  value: '{#OX.GROUP}'
             - uuid: 4b2c3d4e5f6a4b7c8d9e0f1a2b3c4d07
               name: 'Node [{#OX.NODE}]: Config changes counter'
               type: DEPENDENT
@@ -386,6 +563,9 @@ zabbix_export:
                   parameters:
                     - '$.nodes["{#OX.NODE}"].changes_count'
                   error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
               master_item:
                 key: oxidized.status
               tags:
@@ -425,6 +605,7 @@ zabbix_export:
                   parameters:
                     - '$.nodes["{#OX.NODE}"].job_time'
                   error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED
               master_item:
                 key: oxidized.status
               tags:
@@ -432,12 +613,15 @@ zabbix_export:
                   value: node
           trigger_prototypes:
             - uuid: 5c3d4e5f6a7b4c8d9e0f1a2b3c4d5e01
-              expression: 'last(/Oxidized by Zabbix agent 2/oxidized.node.status["{#OX.NODE}"])<>0 and last(/Oxidized by Zabbix agent 2/oxidized.node.consecutive_fails["{#OX.NODE}"])>={$OXIDIZED.FAIL.CONSECUTIVE}'
+              expression: 'last(/Oxidized by Zabbix agent 2/oxidized.node.status["{#OX.NODE}"])<>0 and last(/Oxidized by Zabbix agent 2/oxidized.node.consecutive_fails["{#OX.NODE}"])>={$OXIDIZED.FAIL.CONSECUTIVE:"{#OX.GROUP}"}'
               name: 'Oxidized [{#OX.NODE}]: Backup failed'
               event_name: 'Oxidized [{#OX.NODE}] ({#OX.IP}): Backup failed ({ITEM.VALUE1}) - {?last(//oxidized.node.err_reason["{#OX.NODE}"])}'
               opdata: 'Status: {ITEM.LASTVALUE1} | Fails: {ITEM.LASTVALUE2} | Group: {#OX.GROUP} | Model: {#OX.MODEL}'
               priority: AVERAGE
-              description: 'Oxidized failed to pull the configuration from device {#OX.NODE} ({#OX.IP}, group {#OX.GROUP}, model {#OX.MODEL}) for {$OXIDIZED.FAIL.CONSECUTIVE} or more consecutive attempts.'
+              description: 'Oxidized failed to pull the configuration from device {#OX.NODE} ({#OX.IP}, group {#OX.GROUP}, model {#OX.MODEL}) for {$OXIDIZED.FAIL.CONSECUTIVE:"{#OX.GROUP}"} or more consecutive attempts.'
+              dependencies:
+                - name: 'Oxidized: All devices failed backup'
+                  expression: 'last(/Oxidized by Zabbix agent 2/oxidized.nodes.failed)>0 and last(/Oxidized by Zabbix agent 2/oxidized.nodes.ok)=0 and last(/Oxidized by Zabbix agent 2/oxidized.nodes.total)>0'
               tags:
                 - tag: scope
                   value: availability
@@ -446,48 +630,55 @@ zabbix_export:
                 - tag: ox_model
                   value: '{#OX.MODEL}'
             - uuid: 5c3d4e5f6a7b4c8d9e0f1a2b3c4d5e02
-              expression: 'last(/Oxidized by Zabbix agent 2/oxidized.node.last_success["{#OX.NODE}"])>0 and (now()-last(/Oxidized by Zabbix agent 2/oxidized.node.last_success["{#OX.NODE}"]))>{$OXIDIZED.BACKUP.MAX_AGE}'
-              name: 'Oxidized [{#OX.NODE}]: Backup is outdated (> {$OXIDIZED.BACKUP.MAX_AGE}s)'
-              opdata: 'Last success: {ITEM.LASTVALUE1}'
+              expression: 'last(/Oxidized by Zabbix agent 2/oxidized.node.last_success["{#OX.NODE}"])>0 and last(/Oxidized by Zabbix agent 2/oxidized.node.last_success_age["{#OX.NODE}"])>{$OXIDIZED.BACKUP.MAX_AGE:"{#OX.GROUP}"}'
+              name: 'Oxidized [{#OX.NODE}]: Backup is outdated (> {$OXIDIZED.BACKUP.MAX_AGE:"{#OX.GROUP}"}s)'
+              opdata: 'Age: {ITEM.LASTVALUE2}'
               priority: WARNING
-              description: 'No successful configuration backup has been recorded for {#OX.NODE} ({#OX.IP}) within {$OXIDIZED.BACKUP.MAX_AGE} seconds.'
+              description: 'No successful configuration backup has been recorded for {#OX.NODE} ({#OX.IP}) within {$OXIDIZED.BACKUP.MAX_AGE:"{#OX.GROUP}"} seconds.'
               dependencies:
                 - name: 'Oxidized: Service {$OXIDIZED.SERVICE.NAME} is not active'
                   expression: 'last(/Oxidized by Zabbix agent 2/systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState])<>"active"'
+                - name: 'Oxidized [{#OX.NODE}]: Backup failed'
+                  expression: 'last(/Oxidized by Zabbix agent 2/oxidized.node.status["{#OX.NODE}"])<>0 and last(/Oxidized by Zabbix agent 2/oxidized.node.consecutive_fails["{#OX.NODE}"])>={$OXIDIZED.FAIL.CONSECUTIVE:"{#OX.GROUP}"}'
               tags:
                 - tag: scope
                   value: notice
                 - tag: ox_group
                   value: '{#OX.GROUP}'
             - uuid: 5c3d4e5f6a7b4c8d9e0f1a2b3c4d5e03
-              expression: 'last(/Oxidized by Zabbix agent 2/oxidized.node.last_success["{#OX.NODE}"])=0 and last(/Oxidized by Zabbix agent 2/oxidized.node.consecutive_fails["{#OX.NODE}"])>={$OXIDIZED.FAIL.CONSECUTIVE}'
+              expression: 'last(/Oxidized by Zabbix agent 2/oxidized.node.last_success["{#OX.NODE}"])=0 and last(/Oxidized by Zabbix agent 2/oxidized.node.consecutive_fails["{#OX.NODE}"])>={$OXIDIZED.FAIL.CONSECUTIVE:"{#OX.GROUP}"}'
               name: 'Oxidized [{#OX.NODE}]: Never backed up successfully'
               opdata: 'Consecutive fails: {ITEM.LASTVALUE2}'
               priority: WARNING
               description: 'Device {#OX.NODE} ({#OX.IP}) has never completed a successful backup since monitoring started.'
+              dependencies:
+                - name: 'Oxidized: All devices failed backup'
+                  expression: 'last(/Oxidized by Zabbix agent 2/oxidized.nodes.failed)>0 and last(/Oxidized by Zabbix agent 2/oxidized.nodes.ok)=0 and last(/Oxidized by Zabbix agent 2/oxidized.nodes.total)>0'
               tags:
                 - tag: scope
                   value: availability
                 - tag: ox_group
                   value: '{#OX.GROUP}'
             - uuid: 5c3d4e5f6a7b4c8d9e0f1a2b3c4d5e04
-              expression: 'change(/Oxidized by Zabbix agent 2/oxidized.node.changes_count["{#OX.NODE}"])>0'
+              expression: 'change(/Oxidized by Zabbix agent 2/oxidized.node.last_change["{#OX.NODE}"])>0'
+              recovery_mode: RECOVERY_EXPRESSION
+              recovery_expression: 'last(/Oxidized by Zabbix agent 2/oxidized.node.last_change_age["{#OX.NODE}"])>180'
               name: 'Oxidized [{#OX.NODE}]: Configuration changed'
               event_name: 'Oxidized [{#OX.NODE}] ({#OX.IP}): Configuration changed (commit {?last(//oxidized.node.commitref["{#OX.NODE}"])})'
-              opdata: 'Changes: {ITEM.LASTVALUE1} | Group: {#OX.GROUP}'
+              opdata: 'Last change: {ITEM.LASTVALUE1} | Group: {#OX.GROUP}'
               priority: INFO
-              description: 'Oxidized detected and stored a configuration change (post_store) for {#OX.NODE}. Auto-resolves on the next check.'
+              description: 'Oxidized detected and stored a configuration change (post_store) for {#OX.NODE}. Auto-resolves after 180s.'
               tags:
                 - tag: scope
                   value: notice
                 - tag: ox_group
                   value: '{#OX.GROUP}'
             - uuid: 5c3d4e5f6a7b4c8d9e0f1a2b3c4d5e05
-              expression: 'min(/Oxidized by Zabbix agent 2/oxidized.node.job_time["{#OX.NODE}"],#2)>{$OXIDIZED.JOB.MAX_TIME}'
-              name: 'Oxidized [{#OX.NODE}]: Slow backup fetch (> {$OXIDIZED.JOB.MAX_TIME}s)'
+              expression: 'min(/Oxidized by Zabbix agent 2/oxidized.node.job_time["{#OX.NODE}"],#2)>{$OXIDIZED.JOB.MAX_TIME:"{#OX.GROUP}"}'
+              name: 'Oxidized [{#OX.NODE}]: Slow backup fetch (> {$OXIDIZED.JOB.MAX_TIME:"{#OX.GROUP}"}s)'
               opdata: 'Duration: {ITEM.LASTVALUE1}'
               priority: INFO
-              description: 'Two consecutive backup fetch jobs for {#OX.NODE} took longer than {$OXIDIZED.JOB.MAX_TIME} seconds.'
+              description: 'Two consecutive backup fetch jobs for {#OX.NODE} took longer than {$OXIDIZED.JOB.MAX_TIME:"{#OX.GROUP}"} seconds.'
               tags:
                 - tag: scope
                   value: performance
@@ -526,6 +717,9 @@ zabbix_export:
         - macro: '{$OXIDIZED.BACKUP.MAX_AGE}'
           value: '86400'
           description: 'Maximum age (in seconds) since last successful backup of a device before firing warning.'
+        - macro: '{$OXIDIZED.COLLECTOR.NODATA}'
+          value: 5m
+          description: 'Time without collector/systemd data before firing missing-data alert.'
         - macro: '{$OXIDIZED.CYCLE.MAX_AGE}'
           value: '7200'
           description: 'Maximum age (in seconds) since last completed Oxidized nodes_done cycle before firing stall alert.'
@@ -535,6 +729,9 @@ zabbix_export:
         - macro: '{$OXIDIZED.JOB.MAX_TIME}'
           value: '180'
           description: 'Fetch duration threshold (in seconds) for slow backup info alert.'
+        - macro: '{$OXIDIZED.LLD.DISABLE_AFTER}'
+          value: 1d
+          description: 'Time after which disappeared LLD devices are disabled.'
         - macro: '{$OXIDIZED.LLD.LIFETIME}'
           value: 7d
           description: 'How long Zabbix retains discovered devices after they disappear from Oxidized.'
@@ -550,6 +747,9 @@ zabbix_export:
         - macro: '{$OXIDIZED.NODE.NAME.NOT_MATCHES}'
           value: CHANGE_IF_NEEDED
           description: 'LLD regex filter for Oxidized device names to exclude.'
+        - macro: '{$OXIDIZED.SERVICE.MAX_RESTARTS}'
+          value: '3'
+          description: 'Maximum allowed Oxidized systemd restarts in 15 minutes before warning.'
         - macro: '{$OXIDIZED.SERVICE.NAME}'
           value: oxidized.service
           description: 'Systemd unit name of the Oxidized service.'
@@ -640,10 +840,25 @@ zabbix_export:
                       name: reference
                       value: OXW04
                 - type: item
-                  name: 'Last cycle completed'
+                  name: 'Oxidized version'
                   x: '0'
                   'y': '3'
-                  width: '24'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Oxidized by Zabbix agent 2'
+                        key: oxidized.version
+                    - type: STRING
+                      name: reference
+                      value: OXW15
+                - type: item
+                  name: 'Last cycle completed'
+                  x: '18'
+                  'y': '3'
+                  width: '18'
                   height: '3'
                   fields:
                     - type: ITEM
@@ -656,9 +871,9 @@ zabbix_export:
                       value: OXW05
                 - type: item
                   name: 'Last cycle duration'
-                  x: '24'
+                  x: '36'
                   'y': '3'
-                  width: '24'
+                  width: '18'
                   height: '3'
                   fields:
                     - type: ITEM
@@ -671,9 +886,9 @@ zabbix_export:
                       value: OXW06
                 - type: item
                   name: 'Completed cycles'
-                  x: '48'
+                  x: '54'
                   'y': '3'
-                  width: '24'
+                  width: '18'
                   height: '3'
                   fields:
                     - type: ITEM
@@ -795,6 +1010,15 @@ zabbix_export:
                   height: '6'
                   fields:
                     - type: STRING
+                      name: tags.0.tag
+                      value: target
+                    - type: INTEGER
+                      name: tags.0.operator
+                      value: '1'
+                    - type: STRING
+                      name: tags.0.value
+                      value: oxidized
+                    - type: STRING
                       name: reference
                       value: OXW11
                 - type: problems
@@ -807,6 +1031,15 @@ zabbix_export:
                     - type: INTEGER
                       name: show
                       value: '3'
+                    - type: STRING
+                      name: tags.0.tag
+                      value: target
+                    - type: INTEGER
+                      name: tags.0.operator
+                      value: '1'
+                    - type: STRING
+                      name: tags.0.value
+                      value: oxidized
                     - type: STRING
                       name: reference
                       value: OXW12

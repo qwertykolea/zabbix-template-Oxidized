@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Automated uninstaller for Oxidized -> Zabbix 7.4 monitoring
+# Automated uninstaller for Oxidized -> Zabbix monitoring
 # Supports both local checkout and standalone execution via curl | sudo bash.
 
-DEFAULT_REPO_RAW_URL="https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main"
-REPO_RAW_URL="${OXIDIZED_ZABBIX_REPO_URL:-${DEFAULT_REPO_RAW_URL}}"
+REPO_REF="${OXIDIZED_ZABBIX_REF:-main}"
+REPO_RAW_URL="${OXIDIZED_ZABBIX_REPO_URL:-}"
 
 SRC_ENTRY="${BASH_SOURCE[0]:-}"
 if [[ -n "${SRC_ENTRY}" && -f "${SRC_ENTRY}" ]]; then
@@ -23,8 +23,8 @@ cleanup() {
 trap cleanup EXIT
 
 OX_CONFIG=""
-OX_SERVICE="oxidized.service"
-STATE_DIR="/var/lib/oxidized-zabbix"
+OX_SERVICE=""
+STATE_DIR=""
 PURGE_STATE=0
 
 log()  { printf '[INFO] %s\n' "$*"; }
@@ -36,9 +36,10 @@ while [[ $# -gt 0 ]]; do
     --oxidized-config) OX_CONFIG="$2"; shift 2 ;;
     --service)         OX_SERVICE="$2"; shift 2 ;;
     --state-dir)       STATE_DIR="$2"; shift 2 ;;
+    --ref)             REPO_REF="$2"; shift 2 ;;
     --purge-state)     PURGE_STATE=1; shift ;;
     -h|--help)
-      echo "Usage: sudo ./uninstall.sh [--oxidized-config PATH] [--service NAME] [--purge-state]"
+      echo "Usage: sudo ./uninstall.sh [--oxidized-config PATH] [--service NAME] [--state-dir PATH] [--purge-state]"
       exit 0
       ;;
     *) die "Unknown argument: $1" ;;
@@ -47,13 +48,20 @@ done
 
 [[ "${EUID}" -eq 0 ]] || die "Please run as root."
 
-rm -f /etc/zabbix/zabbix_agent2.d/oxidized.conf
-rm -f /usr/local/bin/oxidized-zabbix-hook /usr/local/bin/oxidized-zabbix-collector
-rm -rf /etc/oxidized-zabbix
+# Read configured state directory before removing config.env
+if [[ -z "${STATE_DIR}" && -f /etc/oxidized-zabbix/config.env ]]; then
+  STATE_DIR="$(grep -E '^OXIDIZED_ZABBIX_STATE_DIR=' /etc/oxidized-zabbix/config.env | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'")"
+fi
+STATE_DIR="${STATE_DIR:-/var/lib/oxidized-zabbix}"
 
-if [[ "${PURGE_STATE}" -eq 1 ]]; then
-  rm -rf "${STATE_DIR}"
-  log "Removed state directory ${STATE_DIR}"
+# Auto-detect Oxidized service if omitted
+if [[ -z "${OX_SERVICE}" ]]; then
+  if systemctl list-unit-files oxidized.service --no-legend 2>/dev/null | grep -q "^oxidized\.service"; then
+    OX_SERVICE="oxidized.service"
+  else
+    detected_unit="$(systemctl list-unit-files '*oxidized*.service' --no-legend 2>/dev/null | awk 'NR==1{print $1}')"
+    OX_SERVICE="${detected_unit:-oxidized.service}"
+  fi
 fi
 
 # Auto-detect Oxidized config if omitted
@@ -69,12 +77,14 @@ if [[ -z "${OX_CONFIG}" ]]; then
   done
 fi
 
+# 1. Remove hook from Oxidized config and restart Oxidized BEFORE deleting the hook script
 if [[ -n "${OX_CONFIG}" && -f "${OX_CONFIG}" ]]; then
   patcher="${SCRIPT_DIR}/scripts/oxidized-config-patch.py"
   if [[ -z "${SCRIPT_DIR}" || ! -f "${patcher}" ]]; then
     TMP_WORK_DIR="$(mktemp -d)"
     patcher="${TMP_WORK_DIR}/oxidized-config-patch.py"
-    url="${REPO_RAW_URL%/}/scripts/oxidized-config-patch.py"
+    base_url="${REPO_RAW_URL:-https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/${REPO_REF}}"
+    url="${base_url%/}/scripts/oxidized-config-patch.py"
     if command -v curl >/dev/null 2>&1; then
       curl -fsSL "${url}" -o "${patcher}"
     else
@@ -83,11 +93,34 @@ if [[ -n "${OX_CONFIG}" && -f "${OX_CONFIG}" ]]; then
   fi
   cp -a "${OX_CONFIG}" "${OX_CONFIG}.bak.uninstall.$(date +%Y%m%d%H%M%S)"
   python3 "${patcher}" remove "${OX_CONFIG}"
+  systemctl restart "${OX_SERVICE}" 2>/dev/null || warn "Could not restart ${OX_SERVICE}"
+fi
+
+# 2. Remove Zabbix Agent 2 config, scripts, and env
+rm -f /etc/zabbix/zabbix_agent2.d/userparameter_oxidized.conf /etc/zabbix/zabbix_agent2.d/oxidized.conf
+rm -f /usr/local/bin/oxidized-zabbix-hook /usr/local/bin/oxidized-zabbix-collector
+rm -rf /etc/oxidized-zabbix
+
+# 3. Safely purge state directory if requested
+if [[ "${PURGE_STATE}" -eq 1 ]]; then
+  case "${STATE_DIR}" in
+    ""|"/"|"/bin"|"/boot"|"/dev"|"/etc"|"/home"|"/lib"|"/lib64"|"/opt"|"/proc"|"/root"|"/run"|"/sbin"|"/srv"|"/sys"|"/tmp"|"/usr"|"/var"|"/var/lib")
+      die "Refusing to purge unsafe state directory path: '${STATE_DIR}'"
+      ;;
+  esac
+  if [[ "${STATE_DIR}" != /* ]]; then
+    die "State directory must be an absolute path: '${STATE_DIR}'"
+  fi
+  if [[ -d "${STATE_DIR}" ]]; then
+    if [[ -d "${STATE_DIR}/nodes" || -f "${STATE_DIR}/.lock" || -f "${STATE_DIR}/cycle.json" ]]; then
+      rm -rf "${STATE_DIR}"
+      log "Removed state directory ${STATE_DIR}"
+    else
+      warn "Directory ${STATE_DIR} does not contain Oxidized state markers; skipping removal."
+    fi
+  fi
 fi
 
 systemctl restart zabbix-agent2.service 2>/dev/null || warn "Could not restart zabbix-agent2.service"
-if [[ -n "${OX_CONFIG}" ]]; then
-  systemctl restart "${OX_SERVICE}" 2>/dev/null || warn "Could not restart ${OX_SERVICE}"
-fi
 
 log "Uninstall complete."

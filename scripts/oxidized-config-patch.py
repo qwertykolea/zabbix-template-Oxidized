@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Safely add or remove the zabbix_monitoring exec hook in Oxidized config.
+"""Safely add, update, or remove the zabbix_monitoring exec hook in Oxidized config.
 
 Preserves comments, formatting, and Ruby YAML tags such as `!ruby/regexp`
 without re-serializing the entire configuration file.
@@ -8,8 +8,11 @@ without re-serializing the entire configuration file.
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import stat
 import sys
+import tempfile
 from pathlib import Path
 
 HOOK_NAME = "zabbix_monitoring"
@@ -28,15 +31,30 @@ def build_hook_block(indent: str, cmd: str) -> list[str]:
     ]
 
 
+def strip_yaml_comment(rest: str) -> str:
+    """Strip unquoted trailing `# comment` from a YAML value fragment."""
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(rest):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or rest[idx - 1].isspace():
+                return rest[:idx].strip()
+    return rest.strip()
+
+
 def find_top_level_hooks(lines: list[str]) -> tuple[int | None, str]:
     """Return (line_index, inline_value) for top-level `hooks:` key."""
-    pattern = re.compile(r"^hooks\s*:\s*(.*?)(?:\s+#.*)?$")
+    pattern = re.compile(r"""^(?:hooks|'hooks'|"hooks")\s*:\s*(.*)$""")
     for idx, line in enumerate(lines):
         if line.lstrip().startswith("#"):
             continue
         m = pattern.match(line)
         if m:
-            return idx, m.group(1).strip()
+            return idx, strip_yaml_comment(m.group(1))
     return None, ""
 
 
@@ -64,13 +82,42 @@ def detect_child_indent(lines: list[str], start_idx: int, end_idx: int) -> str:
     return "  "
 
 
-def hook_exists(lines: list[str], start_idx: int, end_idx: int) -> bool:
-    pattern = re.compile(rf"^\s+{re.escape(HOOK_NAME)}\s*:")
-    return any(pattern.match(lines[i]) for i in range(start_idx + 1, end_idx))
+def find_hook_span(
+    lines: list[str], start_idx: int, end_idx: int
+) -> tuple[int, int, str] | None:
+    """Return (hook_start, hook_end, indent) if zabbix_monitoring exists."""
+    hook_pattern = re.compile(rf"""^(\s+)(?:{re.escape(HOOK_NAME)}|'{re.escape(HOOK_NAME)}'|"{re.escape(HOOK_NAME)}")\s*:""")
+    hook_start = None
+    indent = "  "
+    for idx in range(start_idx + 1, end_idx):
+        m = hook_pattern.match(lines[idx])
+        if m:
+            hook_start = idx
+            indent = m.group(1)
+            break
+
+    if hook_start is None:
+        return None
+
+    hook_end = end_idx
+    for idx in range(hook_start + 1, end_idx):
+        line = lines[idx]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        leading = len(line) - len(line.lstrip(" "))
+        if leading <= len(indent):
+            hook_end = idx
+            break
+
+    while hook_end > hook_start + 1 and lines[hook_end - 1].strip() == "":
+        hook_end -= 1
+
+    return hook_start, hook_end, indent
 
 
 def add_hook(content: str, cmd: str = DEFAULT_CMD) -> tuple[str, bool]:
-    """Insert zabbix_monitoring hook into Oxidized config. Returns (new_text, changed)."""
+    """Insert or update zabbix_monitoring hook in Oxidized config. Returns (new_text, changed)."""
     lines = content.splitlines()
     hooks_idx, inline_val = find_top_level_hooks(lines)
 
@@ -82,8 +129,14 @@ def add_hook(content: str, cmd: str = DEFAULT_CMD) -> tuple[str, bool]:
         return "\n".join(lines) + "\n", True
 
     end_idx = find_section_end(lines, hooks_idx)
-    if hook_exists(lines, hooks_idx, end_idx):
-        return content if content.endswith("\n") else content + "\n", False
+    existing_span = find_hook_span(lines, hooks_idx, end_idx)
+    if existing_span is not None:
+        h_start, h_end, indent = existing_span
+        desired = build_hook_block(indent, cmd)
+        if lines[h_start:h_end] == desired:
+            return content if content.endswith("\n") else content + "\n", False
+        new_lines = lines[:h_start] + desired + lines[h_end:]
+        return "\n".join(new_lines) + "\n", True
 
     if inline_val in ("{}", "null", "~"):
         lines[hooks_idx] = "hooks:"
@@ -113,33 +166,12 @@ def remove_hook(content: str) -> tuple[str, bool]:
         return content, False
 
     end_idx = find_section_end(lines, hooks_idx)
-    hook_pattern = re.compile(rf"^(\s+){re.escape(HOOK_NAME)}\s*:")
-
-    hook_start = None
-    hook_indent_len = 0
-    for idx in range(hooks_idx + 1, end_idx):
-        m = hook_pattern.match(lines[idx])
-        if m:
-            hook_start = idx
-            hook_indent_len = len(m.group(1))
-            break
-
-    if hook_start is None:
+    span = find_hook_span(lines, hooks_idx, end_idx)
+    if span is None:
         return content, False
 
-    hook_end = end_idx
-    for idx in range(hook_start + 1, end_idx):
-        line = lines[idx]
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        leading = len(line) - len(line.lstrip(" "))
-        if leading <= hook_indent_len:
-            hook_end = idx
-            break
-
+    hook_start, hook_end, _ = span
     new_lines = lines[:hook_start] + lines[hook_end:]
-    # If `hooks:` is now empty, leave `hooks: {}` so YAML remains valid.
     new_end = find_section_end(new_lines, hooks_idx)
     has_other_hooks = any(
         new_lines[i].strip() and not new_lines[i].lstrip().startswith("#")
@@ -151,6 +183,29 @@ def remove_hook(content: str) -> tuple[str, bool]:
     return "\n".join(new_lines) + "\n", True
 
 
+def write_text_atomic(path: Path, text: str) -> None:
+    st = path.stat()
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".tmp_oxcfg_", suffix=".yml", dir=str(path.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.chmod(tmp_path, stat.S_IMODE(st.st_mode))
+        try:
+            os.chown(tmp_path, st.st_uid, st.st_gid)
+        except (AttributeError, PermissionError):
+            pass
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Patch Oxidized config hooks")
     parser.add_argument("action", choices=["add", "remove"])
@@ -158,14 +213,18 @@ def main() -> int:
     parser.add_argument("--cmd", default=DEFAULT_CMD)
     args = parser.parse_args()
 
-    original = args.config.read_text(encoding="utf-8")
-    if args.action == "add":
-        updated, changed = add_hook(original, cmd=args.cmd)
-    else:
-        updated, changed = remove_hook(original)
+    try:
+        original = args.config.read_text(encoding="utf-8")
+        if args.action == "add":
+            updated, changed = add_hook(original, cmd=args.cmd)
+        else:
+            updated, changed = remove_hook(original)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        print(f"Error patching {args.config}: {exc}", file=sys.stderr)
+        return 1
 
     if changed:
-        args.config.write_text(updated, encoding="utf-8")
+        write_text_atomic(args.config, updated)
         print(f"Updated {args.config} ({args.action} {HOOK_NAME})")
     else:
         print(f"No changes needed in {args.config}")

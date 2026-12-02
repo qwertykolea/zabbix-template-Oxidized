@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.9', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install PyYAML
+        run: python -m pip install --no-cache-dir pyyaml
+
+      - name: Run unit and template tests
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Check shell scripts and executable permissions
+        if: matrix.python-version == '3.12'
+        run: |
+          bash -n install.sh uninstall.sh
+          shellcheck install.sh uninstall.sh
+          for f in install.sh uninstall.sh scripts/oxidized-zabbix-hook scripts/oxidized-zabbix-collector scripts/oxidized-config-patch.py; do
+            test -x "$f" || { echo "Missing +x on $f"; exit 1; }
+          done

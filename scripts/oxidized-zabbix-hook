@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -20,6 +21,7 @@ from typing import Any
 
 CONFIG_ENV_PATH = Path("/etc/oxidized-zabbix/config.env")
 DEFAULT_STATE_DIR = "/var/lib/oxidized-zabbix"
+SCHEMA_VERSION = 1
 STATUS_MAP = {
     "success": 0,
     "fail": 1,
@@ -27,7 +29,10 @@ STATUS_MAP = {
     "timelimit": 3,
 }
 MAX_ERR_REASON_LEN = 512
-STALE_CYCLE_THRESHOLD = 3
+DEFAULT_STALE_CYCLES = 3
+SECRET_MASK_RE = re.compile(
+    r"(?i)\b(password|passwd|secret|token|api[_-]?key)\s*([:=])\s*\S+"
+)
 
 
 def load_env_overrides() -> None:
@@ -49,7 +54,19 @@ def load_env_overrides() -> None:
 
 
 def get_state_dir() -> Path:
-    return Path(os.environ.get("OXIDIZED_ZABBIX_STATE_DIR", DEFAULT_STATE_DIR))
+    raw = os.environ.get("OXIDIZED_ZABBIX_STATE_DIR", DEFAULT_STATE_DIR).strip()
+    path = Path(raw or DEFAULT_STATE_DIR)
+    if not path.is_absolute():
+        raise ValueError(f"State directory must be an absolute path: {path}")
+    return path
+
+
+def get_stale_cycles() -> int:
+    try:
+        val = int(os.environ.get("OXIDIZED_ZABBIX_STALE_CYCLES", str(DEFAULT_STALE_CYCLES)))
+        return max(1, val)
+    except ValueError:
+        return DEFAULT_STALE_CYCLES
 
 
 def safe_float(value: str, default: float = 0.0) -> float:
@@ -64,6 +81,17 @@ def clean_model_name(model_name: str) -> str:
     if model_name.startswith(prefix):
         return model_name[len(prefix) :]
     return model_name
+
+
+def sanitize_err_reason(reason: str) -> str:
+    """Normalize whitespace, mask obvious secrets, and bound length."""
+    if not reason:
+        return ""
+    first_line = " ".join(reason.splitlines()[0].split())
+    masked = SECRET_MASK_RE.sub(r"\1\2***", first_line)
+    if len(masked) > MAX_ERR_REASON_LEN:
+        return masked[: MAX_ERR_REASON_LEN - 3] + "..."
+    return masked
 
 
 def node_filename(node_name: str) -> str:
@@ -105,6 +133,7 @@ def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
 
 def default_cycle() -> dict[str, Any]:
     return {
+        "schema": SCHEMA_VERSION,
         "cycle_id": 0,
         "cycle_started_ts": 0,
         "last_cycle_done_ts": 0,
@@ -122,6 +151,7 @@ def handle_node_event(
     cycle = read_json(cycle_file, default_cycle())
     current_cycle_id = int(cycle.get("cycle_id", 0))
     if int(cycle.get("cycle_started_ts", 0)) == 0:
+        cycle["schema"] = SCHEMA_VERSION
         cycle["cycle_started_ts"] = now
         write_json_atomic(cycle_file, cycle)
 
@@ -135,17 +165,15 @@ def handle_node_event(
     node_model = clean_model_name(os.environ.get("OX_NODE_MODEL", "").strip())
 
     record: dict[str, Any] = {
+        "schema": SCHEMA_VERSION,
         "node": node_name,
         "ip": node_ip,
         "group": node_group,
         "model": node_model or existing.get("model", ""),
         "status": int(existing.get("status", 0)),
-        "status_text": str(existing.get("status_text", "unknown")),
         "err_type": str(existing.get("err_type", "")),
         "err_reason": str(existing.get("err_reason", "")),
         "consecutive_fails": int(existing.get("consecutive_fails", 0)),
-        "last_event": event,
-        "last_event_ts": now,
         "last_success_ts": int(existing.get("last_success_ts", 0)),
         "last_change_ts": int(existing.get("last_change_ts", 0)),
         "changes_count": int(existing.get("changes_count", 0)),
@@ -156,7 +184,6 @@ def handle_node_event(
 
     if event == "node_success":
         record["status"] = 0
-        record["status_text"] = "success"
         record["err_type"] = ""
         record["err_reason"] = ""
         record["consecutive_fails"] = 0
@@ -164,7 +191,6 @@ def handle_node_event(
         record["job_time"] = job_time
     elif event == "post_store":
         record["status"] = 0
-        record["status_text"] = "success"
         record["err_type"] = ""
         record["err_reason"] = ""
         record["consecutive_fails"] = 0
@@ -178,11 +204,8 @@ def handle_node_event(
     elif event == "node_fail":
         status_code = STATUS_MAP.get(job_status, 1)
         err_type = os.environ.get("OX_ERR_TYPE", "").strip()
-        err_reason = os.environ.get("OX_ERR_REASON", "").strip()
-        if len(err_reason) > MAX_ERR_REASON_LEN:
-            err_reason = err_reason[: MAX_ERR_REASON_LEN - 3] + "..."
+        err_reason = sanitize_err_reason(os.environ.get("OX_ERR_REASON", "").strip())
         record["status"] = status_code
-        record["status_text"] = job_status or "fail"
         record["err_type"] = err_type
         record["err_reason"] = err_reason
         record["consecutive_fails"] = int(existing.get("consecutive_fails", 0)) + 1
@@ -198,6 +221,7 @@ def handle_nodes_done(nodes_dir: Path, cycle_file: Path, now: int) -> None:
     duration = round(max(0, now - started_ts), 3) if started_ts > 0 else 0.0
 
     new_cycle = {
+        "schema": SCHEMA_VERSION,
         "cycle_id": cycle_id,
         "cycle_started_ts": 0,
         "last_cycle_done_ts": now,
@@ -205,11 +229,12 @@ def handle_nodes_done(nodes_dir: Path, cycle_file: Path, now: int) -> None:
     }
     write_json_atomic(cycle_file, new_cycle)
 
-    if cycle_id >= STALE_CYCLE_THRESHOLD and nodes_dir.is_dir():
+    stale_cycles = get_stale_cycles()
+    if cycle_id >= stale_cycles and nodes_dir.is_dir():
         for path in nodes_dir.glob("*.json"):
             data = read_json(path, {})
             node_cycle = int(data.get("last_cycle_id", cycle_id))
-            if (cycle_id - node_cycle) >= STALE_CYCLE_THRESHOLD:
+            if (cycle_id - node_cycle) >= stale_cycles:
                 try:
                     path.unlink(missing_ok=True)
                 except OSError:

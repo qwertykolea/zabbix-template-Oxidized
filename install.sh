@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Automated installer for Oxidized -> Zabbix 7.4 monitoring (Ubuntu / Debian)
+# Automated installer for Oxidized -> Zabbix monitoring (Ubuntu / Debian)
 # Supports both local git checkout and standalone execution via:
 #   curl -fsSL https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main/install.sh | sudo bash
 
-DEFAULT_REPO_RAW_URL="https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main"
-REPO_RAW_URL="${OXIDIZED_ZABBIX_REPO_URL:-${DEFAULT_REPO_RAW_URL}}"
+REPO_REF="${OXIDIZED_ZABBIX_REF:-main}"
+REPO_RAW_URL="${OXIDIZED_ZABBIX_REPO_URL:-}"
 
 SRC_ENTRY="${BASH_SOURCE[0]:-}"
 if [[ -n "${SRC_ENTRY}" && -f "${SRC_ENTRY}" ]]; then
@@ -16,12 +16,29 @@ else
 fi
 
 TMP_WORK_DIR=""
+BACKUP_PATH=""
+OX_CONFIG=""
+OX_SERVICE=""
+ROLLBACK_ARMED=0
+
 cleanup() {
   if [[ -n "${TMP_WORK_DIR}" && -d "${TMP_WORK_DIR}" ]]; then
     rm -rf "${TMP_WORK_DIR}"
   fi
 }
+
+rollback_on_error() {
+  local exit_code=$?
+  if [[ "${ROLLBACK_ARMED}" -eq 1 && -n "${BACKUP_PATH}" && -f "${BACKUP_PATH}" && -n "${OX_CONFIG}" ]]; then
+    warn "Installation failed; restoring Oxidized config backup ${BACKUP_PATH}..."
+    cp -a "${BACKUP_PATH}" "${OX_CONFIG}" || true
+  fi
+  cleanup
+  exit "${exit_code}"
+}
+
 trap cleanup EXIT
+trap rollback_on_error ERR
 
 STATE_DIR="/var/lib/oxidized-zabbix"
 CONFIG_ENV_DIR="/etc/oxidized-zabbix"
@@ -29,9 +46,7 @@ BIN_DIR="/usr/local/bin"
 ZBX_CONF_DIR="/etc/zabbix/zabbix_agent2.d"
 ZBX_MAIN_CONF="/etc/zabbix/zabbix_agent2.conf"
 
-OX_SERVICE=""
 OX_USER=""
-OX_CONFIG=""
 ZBX_USER="zabbix"
 ZBX_GROUP="zabbix"
 ZBX_AGENT_SERVICE="zabbix-agent2.service"
@@ -46,13 +61,14 @@ die()  { err "$*"; exit 1; }
 usage() {
   cat <<'EOF'
 Usage: sudo ./install.sh [OPTIONS]
-   or: curl -fsSL https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main/install.sh | sudo bash -s -- [OPTIONS]
+   or: curl -fsSL https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/main/install.sh | sudo bash
 
 Options:
   --oxidized-config PATH   Path to Oxidized config file (auto-detected if omitted)
   --oxidized-user USER     System user running Oxidized (auto-detected if omitted)
   --service NAME           Systemd unit name for Oxidized (default: auto-detected)
   --state-dir PATH         State storage directory (default: /var/lib/oxidized-zabbix)
+  --ref REF                Git tag or branch for standalone download (default: main)
   --no-restart             Do not restart oxidized / zabbix-agent2 services
   --yes, -y                Non-interactive mode (accept auto-detected defaults)
   -h, --help               Show this help
@@ -62,7 +78,8 @@ EOF
 fetch_file() {
   local rel_path="$1"
   local dest_path="$2"
-  local url="${REPO_RAW_URL%/}/${rel_path}"
+  local base_url="${REPO_RAW_URL:-https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/${REPO_REF}}"
+  local url="${base_url%/}/${rel_path}"
 
   mkdir -p "$(dirname "${dest_path}")"
   if command -v curl >/dev/null 2>&1; then
@@ -79,17 +96,18 @@ with open(sys.argv[2], "wb") as fh:
 }
 
 prepare_source_tree() {
-  if [[ -n "${SCRIPT_DIR}" && -f "${SCRIPT_DIR}/scripts/oxidized-zabbix-hook" && -f "${SCRIPT_DIR}/zabbix/oxidized.conf" ]]; then
+  if [[ -n "${SCRIPT_DIR}" && -f "${SCRIPT_DIR}/scripts/oxidized-zabbix-hook" && -f "${SCRIPT_DIR}/zabbix/userparameter_oxidized.conf" ]]; then
     return 0
   fi
 
+  local base_url="${REPO_RAW_URL:-https://raw.githubusercontent.com/qwertykolea/zabbix-template-Oxidized/${REPO_REF}}"
   TMP_WORK_DIR="$(mktemp -d)"
   SCRIPT_DIR="${TMP_WORK_DIR}"
-  log "Downloading installer assets from ${REPO_RAW_URL}..."
+  log "Downloading installer assets from ${base_url}..."
   fetch_file "scripts/oxidized-zabbix-hook" "${SCRIPT_DIR}/scripts/oxidized-zabbix-hook"
   fetch_file "scripts/oxidized-zabbix-collector" "${SCRIPT_DIR}/scripts/oxidized-zabbix-collector"
   fetch_file "scripts/oxidized-config-patch.py" "${SCRIPT_DIR}/scripts/oxidized-config-patch.py"
-  fetch_file "zabbix/oxidized.conf" "${SCRIPT_DIR}/zabbix/oxidized.conf"
+  fetch_file "zabbix/userparameter_oxidized.conf" "${SCRIPT_DIR}/zabbix/userparameter_oxidized.conf"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -98,6 +116,7 @@ while [[ $# -gt 0 ]]; do
     --oxidized-user)   OX_USER="$2"; shift 2 ;;
     --service)         OX_SERVICE="$2"; shift 2 ;;
     --state-dir)       STATE_DIR="$2"; shift 2 ;;
+    --ref)             REPO_REF="$2"; shift 2 ;;
     --no-restart)      NO_RESTART=1; shift ;;
     --yes|-y)          NON_INTERACTIVE=1; shift ;;
     -h|--help)         usage; exit 0 ;;
@@ -108,6 +127,7 @@ done
 [[ "${EUID}" -eq 0 ]] || die "Please run as root (e.g. sudo ./install.sh)."
 
 command -v python3 >/dev/null 2>&1 || die "python3 is required (install via: apt-get update && apt-get install -y python3)."
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' || die "Python >= 3.8 is required."
 command -v systemctl >/dev/null 2>&1 || die "systemd/systemctl is required."
 
 # Detect Zabbix Agent 2 user, group, and service
@@ -132,14 +152,29 @@ fi
 
 # Detect Oxidized user
 if [[ -z "${OX_USER}" ]]; then
-  svc_user="$(systemctl show -p User --value "${OX_SERVICE}" 2>/dev/null || true)"
-  if [[ -n "${svc_user}" ]] && id "${svc_user}" >/dev/null 2>&1; then
-    OX_USER="${svc_user}"
+  if systemctl cat "${OX_SERVICE}" >/dev/null 2>&1; then
+    svc_user="$(systemctl show -p User --value "${OX_SERVICE}" 2>/dev/null || true)"
+    if [[ -n "${svc_user}" ]] && id "${svc_user}" >/dev/null 2>&1; then
+      OX_USER="${svc_user}"
+    else
+      # Empty User= in a systemd unit means the service runs as root.
+      OX_USER="root"
+    fi
   elif id "oxidized" >/dev/null 2>&1; then
     OX_USER="oxidized"
   else
     OX_USER="root"
   fi
+fi
+
+# Detect Oxidized binary for version reporting
+OX_BIN=""
+exec_start_raw="$(systemctl show -p ExecStart --value "${OX_SERVICE}" 2>/dev/null || true)"
+if [[ "${exec_start_raw}" =~ path=([^[:space:]\;]+) ]]; then
+  OX_BIN="${BASH_REMATCH[1]}"
+fi
+if [[ -z "${OX_BIN}" || ! -x "${OX_BIN}" ]]; then
+  OX_BIN="$(command -v oxidized 2>/dev/null || true)"
 fi
 
 # Detect Oxidized config path
@@ -176,6 +211,7 @@ log "Detected configuration:"
 log "  Oxidized service : ${OX_SERVICE}"
 log "  Oxidized user    : ${OX_USER}"
 log "  Oxidized config  : ${OX_CONFIG}"
+log "  Oxidized binary  : ${OX_BIN:-auto}"
 log "  State directory  : ${STATE_DIR}"
 log "  Zabbix agent user: ${ZBX_USER}:${ZBX_GROUP}"
 
@@ -195,21 +231,26 @@ install -m 0755 -o root -g root "${SCRIPT_DIR}/scripts/oxidized-zabbix-collector
 # 2. Write config.env and prepare state directory
 log "Preparing state directory ${STATE_DIR}..."
 mkdir -p "${CONFIG_ENV_DIR}"
-cat > "${CONFIG_ENV_DIR}/config.env" <<EOF
-OXIDIZED_ZABBIX_STATE_DIR=${STATE_DIR}
-EOF
+{
+  printf 'OXIDIZED_ZABBIX_STATE_DIR=%s\n' "${STATE_DIR}"
+  printf 'OXIDIZED_ZABBIX_STALE_CYCLES=3\n'
+  if [[ -n "${OX_BIN}" ]]; then
+    printf 'OXIDIZED_BIN=%s\n' "${OX_BIN}"
+  fi
+} > "${CONFIG_ENV_DIR}/config.env"
 chmod 0644 "${CONFIG_ENV_DIR}/config.env"
 
 mkdir -p "${STATE_DIR}/nodes"
 chown -R "${OX_USER}:${ZBX_GROUP}" "${STATE_DIR}"
 chmod 2750 "${STATE_DIR}" "${STATE_DIR}/nodes"
 
-# 3. Install Zabbix Agent 2 UserParameter
-log "Installing Zabbix Agent 2 configuration in ${ZBX_CONF_DIR}/oxidized.conf..."
+# 3. Install Zabbix Agent 2 UserParameters (and remove legacy filename if present)
+log "Installing Zabbix Agent 2 configuration in ${ZBX_CONF_DIR}/userparameter_oxidized.conf..."
 mkdir -p "${ZBX_CONF_DIR}"
-install -m 0644 -o root -g root "${SCRIPT_DIR}/zabbix/oxidized.conf" "${ZBX_CONF_DIR}/oxidized.conf"
+rm -f "${ZBX_CONF_DIR}/oxidized.conf"
+install -m 0644 -o root -g root "${SCRIPT_DIR}/zabbix/userparameter_oxidized.conf" "${ZBX_CONF_DIR}/userparameter_oxidized.conf"
 
-if [[ -f "${ZBX_MAIN_CONF}" ]] && ! grep -Eq '^[[:space:]]*Include=.*/etc/zabbix/zabbix_agent2\.d' "${ZBX_MAIN_CONF}"; then
+if [[ -f "${ZBX_MAIN_CONF}" ]] && ! grep -Eq '^[[:space:]]*Include=/etc/zabbix/zabbix_agent2\.d/\*\.conf([[:space:]]|$)' "${ZBX_MAIN_CONF}"; then
   warn "${ZBX_MAIN_CONF} does not appear to include ${ZBX_CONF_DIR}/*.conf. Appending Include line..."
   printf '\nInclude=%s/*.conf\n' "${ZBX_CONF_DIR}" >> "${ZBX_MAIN_CONF}"
 fi
@@ -217,29 +258,23 @@ fi
 # 4. Patch Oxidized config safely with backup and Ruby YAML validation
 BACKUP_PATH="${OX_CONFIG}.bak.$(date +%Y%m%d%H%M%S)"
 cp -a "${OX_CONFIG}" "${BACKUP_PATH}"
+ROLLBACK_ARMED=1
 log "Backed up Oxidized config to ${BACKUP_PATH}"
 
-if ! python3 "${SCRIPT_DIR}/scripts/oxidized-config-patch.py" add "${OX_CONFIG}" --cmd "${BIN_DIR}/oxidized-zabbix-hook"; then
-  cp -a "${BACKUP_PATH}" "${OX_CONFIG}"
-  die "Failed to patch Oxidized config; restored backup."
-fi
+python3 "${SCRIPT_DIR}/scripts/oxidized-config-patch.py" add "${OX_CONFIG}" --cmd "${BIN_DIR}/oxidized-zabbix-hook"
 
 if command -v ruby >/dev/null 2>&1; then
-  if ! ruby -ryaml -e '
+  ruby -ryaml -e '
     path = ARGV[0]
     YAML.respond_to?(:unsafe_load_file) ? YAML.unsafe_load_file(path) : YAML.load_file(path)
-  ' "${OX_CONFIG}" >/dev/null 2>&1; then
-    cp -a "${BACKUP_PATH}" "${OX_CONFIG}"
-    die "Oxidized config failed Ruby YAML syntax validation after patching; restored backup."
-  fi
+  ' "${OX_CONFIG}" >/dev/null 2>&1 || die "Oxidized config failed Ruby YAML syntax validation after patching."
   log "Verified Oxidized config YAML syntax with Ruby."
 fi
 
-# 5. Verify collector runs cleanly as zabbix user
+# 5. Verify collector runs cleanly as zabbix user (stream via stdin to avoid ARG_MAX limits)
 log "Testing collector output as user '${ZBX_USER}'..."
-collector_out="$(su -s /bin/sh "${ZBX_USER}" -c "${BIN_DIR}/oxidized-zabbix-collector")"
-python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert "summary" in d and "nodes" in d' "${collector_out}" \
-  || die "Collector test failed to produce valid JSON."
+su -s /bin/sh "${ZBX_USER}" -c "${BIN_DIR}/oxidized-zabbix-collector" \
+  | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "summary" in d and "nodes" in d'
 
 # 6. Restart services
 if [[ "${NO_RESTART}" -eq 0 ]]; then
@@ -252,7 +287,7 @@ if [[ "${NO_RESTART}" -eq 0 ]]; then
     zabbix_agent2 -t oxidized.status >/dev/null || warn "zabbix_agent2 -t oxidized.status returned non-zero."
   fi
 
-  if systemctl list-unit-files "${OX_SERVICE}" --no-legend 2>/dev/null | grep -q "${OX_SERVICE%%.service}"; then
+  if systemctl list-unit-files "${OX_SERVICE}" --no-legend 2>/dev/null | grep -q "^${OX_SERVICE}[[:space:]]"; then
     log "Restarting ${OX_SERVICE}..."
     systemctl restart "${OX_SERVICE}"
     systemctl is-active --quiet "${OX_SERVICE}" || die "${OX_SERVICE} failed to start! Check journalctl -u ${OX_SERVICE}"
@@ -262,6 +297,8 @@ if [[ "${NO_RESTART}" -eq 0 ]]; then
 else
   log "Skipping service restarts (--no-restart specified)."
 fi
+
+ROLLBACK_ARMED=0
 
 log "Next step: import zabbix/template_oxidized.yaml in Zabbix UI (Data collection -> Templates -> Import)"
 log "and link 'Oxidized by Zabbix agent 2' to this Linux host (supports Zabbix 7.0, 7.4, 8.0, 8.2)."

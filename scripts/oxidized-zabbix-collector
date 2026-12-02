@@ -1,14 +1,20 @@
 #!/usr/bin/python3
-"""Zabbix Agent 2 collector for Oxidized state files.
+"""Zabbix Agent 2 collector for Oxidized state files and version.
 
 Reads per-node state files and cycle telemetry from /var/lib/oxidized-zabbix
-and outputs a single JSON document consumed by Zabbix master item `oxidized.status`.
+and outputs a compact JSON document consumed by Zabbix master item `oxidized.status`.
+Corrupt or unreadable node state files are isolated and counted in
+`summary.corrupt_files` instead of failing the entire collection.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -16,6 +22,7 @@ from typing import Any
 
 CONFIG_ENV_PATH = Path("/etc/oxidized-zabbix/config.env")
 DEFAULT_STATE_DIR = "/var/lib/oxidized-zabbix"
+HEX_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
 
 
 def load_env_overrides() -> None:
@@ -37,26 +44,59 @@ def load_env_overrides() -> None:
 
 
 def get_state_dir() -> Path:
-    return Path(os.environ.get("OXIDIZED_ZABBIX_STATE_DIR", DEFAULT_STATE_DIR))
+    raw = os.environ.get("OXIDIZED_ZABBIX_STATE_DIR", DEFAULT_STATE_DIR).strip()
+    return Path(raw or DEFAULT_STATE_DIR)
 
 
-def read_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+def to_int(value: Any, default: int = 0) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def to_float(value: Any, default: float = 0.0) -> float:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def safe_str(value: Any, max_len: int = 256, default: str = "") -> str:
+    if value is None:
+        return default
+    text = str(value).strip()
+    if len(text) > max_len:
+        return text[:max_len]
+    return text
+
+
+def read_json_strict(path: Path) -> dict[str, Any]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("JSON root must be an object")
+    return data
+
+
+def read_json_safe(path: Path, default: dict[str, Any]) -> dict[str, Any]:
     if not path.is_file():
         return dict(default)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return data
-    except (OSError, json.JSONDecodeError):
-        pass
-    return dict(default)
+        return read_json_strict(path)
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return dict(default)
 
 
-def collect(state_dir: Path) -> dict[str, Any]:
+def collect(state_dir: Path, now: int | None = None) -> dict[str, Any]:
+    current_ts = int(time.time()) if now is None else int(now)
     nodes_dir = state_dir / "nodes"
     cycle_file = state_dir / "cycle.json"
 
-    cycle = read_json(
+    cycle = read_json_safe(
         cycle_file,
         {
             "cycle_id": 0,
@@ -66,43 +106,67 @@ def collect(state_dir: Path) -> dict[str, Any]:
         },
     )
 
+    last_cycle_done_ts = to_int(cycle.get("last_cycle_done_ts", 0), 0)
+    last_cycle_age = (
+        max(0, current_ts - last_cycle_done_ts) if last_cycle_done_ts > 0 else 0
+    )
+
     nodes: dict[str, dict[str, Any]] = {}
     ok_nodes = 0
     failed_nodes = 0
-    never_succeeded_nodes = 0
+    corrupt_files = 0
 
     if nodes_dir.is_dir():
         for path in sorted(nodes_dir.glob("*.json")):
-            data = read_json(path, {})
-            node_name = str(data.get("node", "")).strip()
-            if not node_name:
+            try:
+                data = read_json_strict(path)
+                node_name = safe_str(data.get("node", ""), max_len=255)
+                if not node_name:
+                    raise ValueError("Missing node name")
+                if "status" not in data or data["status"] is None:
+                    raise ValueError("Missing status")
+                status = int(data["status"])
+                last_success_ts = to_int(data.get("last_success_ts", 0), 0)
+                last_change_ts = to_int(data.get("last_change_ts", 0), 0)
+                consecutive_fails = to_int(data.get("consecutive_fails", 0), 0)
+                changes_count = to_int(data.get("changes_count", 0), 0)
+                job_time = to_float(data.get("job_time", 0.0), 0.0)
+            except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+                corrupt_files += 1
                 continue
-            status = int(data.get("status", 1))
-            last_success_ts = int(data.get("last_success_ts", 0))
+
             if status == 0:
                 ok_nodes += 1
             else:
                 failed_nodes += 1
-            if last_success_ts == 0:
-                never_succeeded_nodes += 1
+
+            commitref = safe_str(data.get("commitref", ""), max_len=64)
+            if commitref and not HEX_RE.match(commitref):
+                commitref = ""
+
+            last_success_age = (
+                max(0, current_ts - last_success_ts) if last_success_ts > 0 else 0
+            )
+            last_change_age = (
+                max(0, current_ts - last_change_ts) if last_change_ts > 0 else 0
+            )
 
             nodes[node_name] = {
                 "node": node_name,
-                "ip": str(data.get("ip", "")),
-                "group": str(data.get("group", "default")),
-                "model": str(data.get("model", "")),
+                "ip": safe_str(data.get("ip", ""), max_len=128),
+                "group": safe_str(data.get("group", "default"), max_len=128, default="default"),
+                "model": safe_str(data.get("model", ""), max_len=128),
                 "status": status,
-                "status_text": str(data.get("status_text", "unknown")),
-                "err_type": str(data.get("err_type", "")),
-                "err_reason": str(data.get("err_reason", "")),
-                "consecutive_fails": int(data.get("consecutive_fails", 0)),
-                "last_event": str(data.get("last_event", "")),
-                "last_event_ts": int(data.get("last_event_ts", 0)),
+                "err_type": safe_str(data.get("err_type", ""), max_len=128),
+                "err_reason": safe_str(data.get("err_reason", ""), max_len=512),
+                "consecutive_fails": consecutive_fails,
                 "last_success_ts": last_success_ts,
-                "last_change_ts": int(data.get("last_change_ts", 0)),
-                "changes_count": int(data.get("changes_count", 0)),
-                "commitref": str(data.get("commitref", "")),
-                "job_time": float(data.get("job_time", 0.0)),
+                "last_success_age": last_success_age,
+                "last_change_ts": last_change_ts,
+                "last_change_age": last_change_age,
+                "changes_count": changes_count,
+                "commitref": commitref,
+                "job_time": job_time,
             }
 
     return {
@@ -110,18 +174,57 @@ def collect(state_dir: Path) -> dict[str, Any]:
             "total_nodes": len(nodes),
             "ok_nodes": ok_nodes,
             "failed_nodes": failed_nodes,
-            "never_succeeded_nodes": never_succeeded_nodes,
-            "cycle_id": int(cycle.get("cycle_id", 0)),
-            "last_cycle_done_ts": int(cycle.get("last_cycle_done_ts", 0)),
-            "last_cycle_duration": float(cycle.get("last_cycle_duration", 0.0)),
-            "collector_ts": int(time.time()),
+            "corrupt_files": corrupt_files,
+            "cycle_id": to_int(cycle.get("cycle_id", 0), 0),
+            "last_cycle_done_ts": last_cycle_done_ts,
+            "last_cycle_age": last_cycle_age,
+            "last_cycle_duration": to_float(cycle.get("last_cycle_duration", 0.0), 0.0),
+            "collector_ts": current_ts,
         },
         "nodes": nodes,
     }
 
 
+def get_oxidized_version() -> str:
+    """Return installed Oxidized version string or 'unknown'."""
+    configured_bin = os.environ.get("OXIDIZED_BIN", "").strip()
+    candidates = [
+        configured_bin,
+        shutil.which("oxidized") or "",
+        "/usr/local/bin/oxidized",
+        "/usr/bin/oxidized",
+    ]
+    ox_bin = next((c for c in candidates if c and os.path.isfile(c) and os.access(c, os.X_OK)), "")
+    if not ox_bin:
+        return "unknown"
+    try:
+        res = subprocess.run(
+            [ox_bin, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        out = (res.stdout or res.stderr or "").strip().splitlines()
+        return out[0].strip() if res.returncode == 0 and out else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Zabbix Agent 2 collector for Oxidized")
+    parser.add_argument(
+        "--oxidized-version",
+        action="store_true",
+        help="Print installed Oxidized version and exit",
+    )
+    args = parser.parse_args()
+
     load_env_overrides()
+    if args.oxidized_version:
+        print(get_oxidized_version())
+        return 0
+
     state_dir = get_state_dir()
     if not state_dir.exists():
         print(

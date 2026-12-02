@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import json
 import os
 import re
 import sys
@@ -70,28 +71,33 @@ class TestZabbixTemplate(unittest.TestCase):
                     walk(item)
 
         walk(self.data)
-        self.assertGreater(len(uuids), 10)
+        self.assertGreater(len(uuids), 15)
         for u in uuids:
             self.assertRegex(u, UUID_V4_RE, f"Invalid Zabbix UUIDv4: {u}")
         self.assertEqual(len(uuids), len(set(uuids)), "Duplicate UUIDs found")
 
-    def test_dependent_items_and_priorities(self) -> None:
+    def test_dependent_items_triggers_and_lld_settings(self) -> None:
         tpl = self.data["zabbix_export"]["templates"][0]
-        item_keys = {it["key"] for it in tpl["items"]}
-        self.assertIn("oxidized.status", item_keys)
+        items_by_key = {it["key"]: it for it in tpl["items"]}
+        self.assertIn("oxidized.status", items_by_key)
+        self.assertIn("oxidized.version", items_by_key)
+        self.assertIn("oxidized.collector.ts", items_by_key)
+        self.assertIn("oxidized.state.corrupt_files", items_by_key)
+        self.assertEqual(items_by_key["oxidized.status"]["timeout"], "10s")
 
         for it in tpl["items"]:
             if it.get("type") == "DEPENDENT":
-                self.assertIn(it["master_item"]["key"], item_keys)
+                self.assertIn(it["master_item"]["key"], items_by_key)
 
         lld = tpl["discovery_rules"][0]
         self.assertEqual(lld["type"], "DEPENDENT")
-        self.assertIn(lld["master_item"]["key"], item_keys)
+        self.assertEqual(lld["enabled_lifetime_type"], "DISABLE_AFTER")
+        self.assertIn(lld["master_item"]["key"], items_by_key)
 
         valuemap_names = {vm["name"] for vm in tpl["valuemaps"]}
         for proto in lld["item_prototypes"]:
             self.assertEqual(proto["type"], "DEPENDENT")
-            self.assertIn(proto["master_item"]["key"], item_keys)
+            self.assertIn(proto["master_item"]["key"], items_by_key)
             if "valuemap" in proto:
                 self.assertIn(proto["valuemap"]["name"], valuemap_names)
 
@@ -102,6 +108,15 @@ class TestZabbixTemplate(unittest.TestCase):
             for tr in it.get("triggers", [])
         }
         self.assertTrue({"HIGH", "AVERAGE", "WARNING", "INFO"}.issubset(priorities))
+
+        # Ensure nodata triggers exist on collector.ts and systemd ActiveState
+        collector_triggers = items_by_key["oxidized.collector.ts"]["triggers"]
+        self.assertTrue(any("nodata(" in t["expression"] for t in collector_triggers))
+
+        # Ensure Configuration changed uses RECOVERY_EXPRESSION
+        cfg_chg = [t for t in lld["trigger_prototypes"] if "Configuration changed" in t["name"]][0]
+        self.assertEqual(cfg_chg["recovery_mode"], "RECOVERY_EXPRESSION")
+        self.assertIn("last_change_age", cfg_chg["recovery_expression"])
 
     def test_dashboards_layout_references_and_compatibility(self) -> None:
         tpl = self.data["zabbix_export"]["templates"][0]
@@ -145,6 +160,11 @@ class TestZabbixTemplate(unittest.TestCase):
                         )
                         occupied.add((cx, cy))
 
+                if w["type"] in {"problems", "problemsbysv"}:
+                    tag_fields = {f["name"]: f["value"] for f in w.get("fields", [])}
+                    self.assertEqual(tag_fields.get("tags.0.tag"), "target")
+                    self.assertEqual(tag_fields.get("tags.0.value"), "oxidized")
+
                 for f in w.get("fields", []):
                     if f["name"] == "reference":
                         refs.append(f["value"])
@@ -180,8 +200,8 @@ class TestConfigPatcher(unittest.TestCase):
         self.assertFalse(changed2)
         self.assertEqual(updated, updated2)
 
-    def test_add_into_empty_hooks_and_remove(self) -> None:
-        sample = "---\ninterval: 3600\nhooks: {}\nsource:\n  default: csv\n"
+    def test_add_into_empty_hooks_with_comment_and_remove(self) -> None:
+        sample = "---\ninterval: 3600\nhooks: {} # trailing comment\nsource:\n  default: csv\n"
         updated, changed = self.patcher.add_hook(sample)
         self.assertTrue(changed)
         self.assertIn("hooks:\n  zabbix_monitoring:", updated)
@@ -192,25 +212,33 @@ class TestConfigPatcher(unittest.TestCase):
         self.assertIn("hooks: {}", removed)
         self.assertNotIn("zabbix_monitoring", removed)
 
-    def test_add_alongside_existing_hook_with_4_spaces(self) -> None:
-        sample = (
-            "hooks:\n"
-            "    push_to_remote:\n"
-            "        type: githubrepo\n"
-            "        events: [post_store]\n"
-            "source:\n"
-            "  default: csv\n"
-        )
+    def test_hooks_with_trailing_comment_and_quoted_key(self) -> None:
+        sample = "hooks: # empty section\nsource:\n  default: csv\n"
         updated, changed = self.patcher.add_hook(sample)
         self.assertTrue(changed)
-        self.assertIn("    push_to_remote:", updated)
-        self.assertIn("    zabbix_monitoring:", updated)
-        self.assertIn("      type: exec", updated)
+        self.assertIn("zabbix_monitoring:", updated)
 
-        removed, r_changed = self.patcher.remove_hook(updated)
-        self.assertTrue(r_changed)
-        self.assertIn("    push_to_remote:", removed)
-        self.assertNotIn("zabbix_monitoring", removed)
+        quoted_sample = "'hooks':\n  other:\n    type: exec\n"
+        q_updated, q_changed = self.patcher.add_hook(quoted_sample)
+        self.assertTrue(q_changed)
+        self.assertEqual(q_updated.count("hooks"), 1)
+        self.assertIn("zabbix_monitoring:", q_updated)
+
+    def test_update_existing_outdated_hook_in_place(self) -> None:
+        outdated = (
+            "hooks:\n"
+            "  zabbix_monitoring:\n"
+            "    type: exec\n"
+            "    events: [node_fail]\n"
+            "    cmd: /old/path\n"
+            "    async: true\n"
+            "    timeout: 5\n"
+        )
+        updated, changed = self.patcher.add_hook(outdated)
+        self.assertTrue(changed)
+        self.assertIn("events: [node_success, node_fail, post_store, nodes_done]", updated)
+        self.assertIn("cmd: /usr/local/bin/oxidized-zabbix-hook", updated)
+        self.assertNotIn("/old/path", updated)
 
 
 class TestHookAndCollector(unittest.TestCase):
@@ -244,8 +272,7 @@ class TestHookAndCollector(unittest.TestCase):
             else:
                 os.environ[k] = v
 
-    def test_lifecycle_success_change_fail_and_prune(self) -> None:
-        # 1. Node 1 succeeds + post_store
+    def test_lifecycle_ages_sanitization_and_prune(self) -> None:
         env1 = {
             "OX_NODE_NAME": "core-sw-01.dc1",
             "OX_NODE_IP": "10.0.0.1",
@@ -264,7 +291,6 @@ class TestHookAndCollector(unittest.TestCase):
         finally:
             self._restore_env(old)
 
-        # 2. Node 2 fails
         env2 = {
             "OX_NODE_NAME": "edge-fw-02",
             "OX_NODE_IP": "10.0.0.2",
@@ -273,7 +299,7 @@ class TestHookAndCollector(unittest.TestCase):
             "OX_JOB_STATUS": "no_connection",
             "OX_JOB_TIME": "20.1",
             "OX_ERR_TYPE": "Net::SSH::AuthenticationFailed",
-            "OX_ERR_REASON": "Authentication failed for user oxidized",
+            "OX_ERR_REASON": "Auth failed password=SuperSecret123\nsecond line ignored",
         }
         old = self._with_env(env2)
         try:
@@ -281,16 +307,16 @@ class TestHookAndCollector(unittest.TestCase):
         finally:
             self._restore_env(old)
 
-        # 3. Complete cycle 1
         self.hook.handle_nodes_done(self.nodes_dir, self.cycle_file, 1010)
 
-        out = self.collector.collect(self.state_dir)
+        out = self.collector.collect(self.state_dir, now=1060)
         self.assertEqual(out["summary"]["total_nodes"], 2)
         self.assertEqual(out["summary"]["ok_nodes"], 1)
         self.assertEqual(out["summary"]["failed_nodes"], 1)
-        self.assertEqual(out["summary"]["never_succeeded_nodes"], 1)
+        self.assertEqual(out["summary"]["corrupt_files"], 0)
         self.assertEqual(out["summary"]["cycle_id"], 1)
         self.assertEqual(out["summary"]["last_cycle_done_ts"], 1010)
+        self.assertEqual(out["summary"]["last_cycle_age"], 50)
         self.assertEqual(out["summary"]["last_cycle_duration"], 10.0)
 
         sw1 = out["nodes"]["core-sw-01.dc1"]
@@ -298,13 +324,24 @@ class TestHookAndCollector(unittest.TestCase):
         self.assertEqual(sw1["model"], "IOS")
         self.assertEqual(sw1["changes_count"], 1)
         self.assertEqual(sw1["commitref"], "abc1234")
+        self.assertEqual(sw1["last_success_age"], 60)
+        self.assertEqual(sw1["last_change_age"], 59)
 
         fw2 = out["nodes"]["edge-fw-02"]
         self.assertEqual(fw2["status"], 2)
         self.assertEqual(fw2["consecutive_fails"], 1)
-        self.assertIn("Authentication failed", fw2["err_reason"])
+        self.assertIn("password=***", fw2["err_reason"])
+        self.assertNotIn("SuperSecret123", fw2["err_reason"])
+        self.assertNotIn("second line", fw2["err_reason"])
 
-        # 4. Run 3 more cycles seeing only core-sw-01.dc1 -> edge-fw-02 should be pruned
+        # Corrupt file isolation test
+        (self.nodes_dir / "broken.json").write_text('{"node": "bad", "status": "not_int"}', encoding="utf-8")
+        (self.nodes_dir / "invalid.json").write_text("{not-json", encoding="utf-8")
+        out_corrupt = self.collector.collect(self.state_dir, now=1060)
+        self.assertEqual(out_corrupt["summary"]["corrupt_files"], 2)
+        self.assertEqual(out_corrupt["summary"]["total_nodes"], 2)
+
+        # Prune after 3 cycles
         for ts in (2000, 3000, 4000):
             old = self._with_env(env1)
             try:
@@ -313,7 +350,7 @@ class TestHookAndCollector(unittest.TestCase):
                 self._restore_env(old)
             self.hook.handle_nodes_done(self.nodes_dir, self.cycle_file, ts + 5)
 
-        out_after = self.collector.collect(self.state_dir)
+        out_after = self.collector.collect(self.state_dir, now=4010)
         self.assertEqual(out_after["summary"]["total_nodes"], 1)
         self.assertIn("core-sw-01.dc1", out_after["nodes"])
         self.assertNotIn("edge-fw-02", out_after["nodes"])
@@ -327,7 +364,7 @@ class TestLineEndings(unittest.TestCase):
             REPO_ROOT / "scripts" / "oxidized-zabbix-hook",
             REPO_ROOT / "scripts" / "oxidized-zabbix-collector",
             REPO_ROOT / "scripts" / "oxidized-config-patch.py",
-            REPO_ROOT / "zabbix" / "oxidized.conf",
+            REPO_ROOT / "zabbix" / "userparameter_oxidized.conf",
             REPO_ROOT / "zabbix" / "template_oxidized.yaml",
         ]
         for path in targets:
