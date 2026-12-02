@@ -185,8 +185,7 @@ def collect(state_dir: Path, now: int | None = None) -> dict[str, Any]:
     }
 
 
-def get_oxidized_version() -> str:
-    """Return installed Oxidized version string or 'unknown'."""
+def find_oxidized_bin() -> str:
     configured_bin = os.environ.get("OXIDIZED_BIN", "").strip()
     candidates = [
         configured_bin,
@@ -194,7 +193,30 @@ def get_oxidized_version() -> str:
         "/usr/local/bin/oxidized",
         "/usr/bin/oxidized",
     ]
-    ox_bin = next((c for c in candidates if c and os.path.isfile(c) and os.access(c, os.X_OK)), "")
+    return next(
+        (c for c in candidates if c and os.path.isfile(c) and os.access(c, os.X_OK)),
+        "",
+    )
+
+
+def find_ruby_bin(ox_bin: str) -> str:
+    if ox_bin and os.path.isfile(ox_bin):
+        try:
+            with open(ox_bin, "r", encoding="utf-8", errors="ignore") as fh:
+                first_line = fh.readline().strip()
+            if first_line.startswith("#!"):
+                shebang = first_line[2:].strip().split()
+                if shebang and "env" not in os.path.basename(shebang[0]):
+                    if os.path.isfile(shebang[0]) and os.access(shebang[0], os.X_OK):
+                        return shebang[0]
+        except OSError:
+            pass
+    return shutil.which("ruby") or ""
+
+
+def get_oxidized_version() -> str:
+    """Return installed Oxidized version string or 'unknown'."""
+    ox_bin = find_oxidized_bin()
     if not ox_bin:
         return "unknown"
     try:
@@ -211,6 +233,30 @@ def get_oxidized_version() -> str:
         return "unknown"
 
 
+def get_oxidized_web_version() -> str:
+    """Return installed oxidized-web gem version, 'not installed', or 'unknown'."""
+    ruby_bin = find_ruby_bin(find_oxidized_bin())
+    if not ruby_bin:
+        return "unknown"
+    ruby_code = (
+        'begin; require "rubygems"; '
+        'puts Gem::Specification.find_by_name("oxidized-web").version.to_s; '
+        'rescue Gem::LoadError; puts "not installed"; end'
+    )
+    try:
+        res = subprocess.run(
+            [ruby_bin, "-e", ruby_code],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        out = (res.stdout or "").strip().splitlines()
+        return out[0].strip() if res.returncode == 0 and out else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Zabbix Agent 2 collector for Oxidized")
     parser.add_argument(
@@ -218,11 +264,19 @@ def main() -> int:
         action="store_true",
         help="Print installed Oxidized version and exit",
     )
+    parser.add_argument(
+        "--oxidized-web-version",
+        action="store_true",
+        help="Print installed oxidized-web version and exit",
+    )
     args = parser.parse_args()
 
     load_env_overrides()
     if args.oxidized_version:
         print(get_oxidized_version())
+        return 0
+    if args.oxidized_web_version:
+        print(get_oxidized_web_version())
         return 0
 
     state_dir = get_state_dir()

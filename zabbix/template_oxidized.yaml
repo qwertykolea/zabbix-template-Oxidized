@@ -49,6 +49,22 @@ zabbix_export:
           tags:
             - tag: component
               value: system
+        - uuid: 1e7a2b3c4d5e4f6a8b9c0d1e2f3a4b14
+          name: 'Oxidized: Web version'
+          key: oxidized.web.version
+          delay: 1h
+          history: 31d
+          trends: '0'
+          value_type: CHAR
+          timeout: 10s
+          description: 'Installed oxidized-web gem version (or "not installed").'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          tags:
+            - tag: component
+              value: system
         - uuid: 1e7a2b3c4d5e4f6a8b9c0d1e2f3a4b02
           name: 'Oxidized: Service ActiveState'
           key: 'systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState]'
@@ -843,7 +859,7 @@ zabbix_export:
                   name: 'Oxidized version'
                   x: '0'
                   'y': '3'
-                  width: '18'
+                  width: '14'
                   height: '3'
                   fields:
                     - type: ITEM
@@ -855,10 +871,25 @@ zabbix_export:
                       name: reference
                       value: OXW15
                 - type: item
-                  name: 'Last cycle completed'
-                  x: '18'
+                  name: 'Oxidized-web version'
+                  x: '14'
                   'y': '3'
-                  width: '18'
+                  width: '14'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Oxidized by Zabbix agent 2'
+                        key: oxidized.web.version
+                    - type: STRING
+                      name: reference
+                      value: OXW16
+                - type: item
+                  name: 'Last cycle completed'
+                  x: '28'
+                  'y': '3'
+                  width: '15'
                   height: '3'
                   fields:
                     - type: ITEM
@@ -871,9 +902,9 @@ zabbix_export:
                       value: OXW05
                 - type: item
                   name: 'Last cycle duration'
-                  x: '36'
+                  x: '43'
                   'y': '3'
-                  width: '18'
+                  width: '15'
                   height: '3'
                   fields:
                     - type: ITEM
@@ -886,9 +917,9 @@ zabbix_export:
                       value: OXW06
                 - type: item
                   name: 'Completed cycles'
-                  x: '54'
+                  x: '58'
                   'y': '3'
-                  width: '18'
+                  width: '14'
                   height: '3'
                   fields:
                     - type: ITEM

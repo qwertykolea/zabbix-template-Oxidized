@@ -81,6 +81,7 @@ class TestZabbixTemplate(unittest.TestCase):
         items_by_key = {it["key"]: it for it in tpl["items"]}
         self.assertIn("oxidized.status", items_by_key)
         self.assertIn("oxidized.version", items_by_key)
+        self.assertIn("oxidized.web.version", items_by_key)
         self.assertIn("oxidized.collector.ts", items_by_key)
         self.assertIn("oxidized.state.corrupt_files", items_by_key)
         self.assertEqual(items_by_key["oxidized.status"]["timeout"], "10s")

@@ -9,7 +9,7 @@ Monitoring integration for **Oxidized** (native Linux `systemd` deployment on Ub
 This integration works without requiring `oxidized-web` or opening inbound Zabbix Trapper ports (`10051`):
 
 1. **Oxidized `exec` hook** (`scripts/oxidized-zabbix-hook` -> `/usr/local/bin/oxidized-zabbix-hook`) runs on `node_success`, `node_fail`, `post_store`, and `nodes_done`, atomically persisting per-node state and cycle telemetry under `/var/lib/oxidized-zabbix/`.
-2. **Zabbix Agent 2 collector** (`scripts/oxidized-zabbix-collector` -> `/usr/local/bin/oxidized-zabbix-collector`) is invoked via `UserParameter=oxidized.status` and `UserParameter=oxidized.version`, returning compact JSON and the installed Oxidized version.
+2. **Zabbix Agent 2 collector** (`scripts/oxidized-zabbix-collector` -> `/usr/local/bin/oxidized-zabbix-collector`) is invoked via `UserParameter=oxidized.status`, `UserParameter=oxidized.version`, and `UserParameter=oxidized.web.version`, returning compact JSON and installed Oxidized / `oxidized-web` versions.
 3. **Universal Zabbix template** ([`zabbix/template_oxidized.yaml`](zabbix/template_oxidized.yaml), `7.0` export schema — natively supported by Zabbix 7.0 and automatically upgraded on import by Zabbix 7.4, 8.0, and 8.2) polls `oxidized.status` (`history: 0`), computes ages on the Oxidized host (immune to clock skew), monitors `systemd.unit.info` (state + restarts), uses LLD with `DISABLE_AFTER` (`1d`), and includes a 2-page **Oxidized Overview** dashboard.
 
 ## Requirements
@@ -96,6 +96,7 @@ Installer flags:
 # Test Zabbix Agent 2 items locally
 sudo zabbix_agent2 -t oxidized.status
 sudo zabbix_agent2 -t oxidized.version
+sudo zabbix_agent2 -t oxidized.web.version
 sudo zabbix_agent2 -t 'systemd.unit.info[oxidized.service,ActiveState]'
 
 # Test hook manually
