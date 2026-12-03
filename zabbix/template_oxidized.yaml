@@ -83,6 +83,7 @@ zabbix_export:
               event_name: 'Oxidized: Service {$OXIDIZED.SERVICE.NAME} is {ITEM.VALUE1} (expected active)'
               opdata: 'State: {ITEM.LASTVALUE1}'
               priority: HIGH
+              manual_close: 'YES'
               description: 'The Oxidized systemd service is not in active state. Automatic device configuration backups are stopped.'
               tags:
                 - tag: scope
@@ -91,6 +92,7 @@ zabbix_export:
               expression: 'nodata(/Oxidized by Zabbix agent 2/systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState],{$OXIDIZED.COLLECTOR.NODATA})=1'
               name: 'Oxidized: Service status data is missing'
               priority: HIGH
+              manual_close: 'YES'
               description: 'No systemd status data has been received for {$OXIDIZED.SERVICE.NAME} within {$OXIDIZED.COLLECTOR.NODATA}. Check Zabbix agent 2 and the unit name macro.'
               tags:
                 - tag: scope
@@ -115,6 +117,7 @@ zabbix_export:
               name: 'Oxidized: Service {$OXIDIZED.SERVICE.NAME} is restarting frequently'
               opdata: 'Total restarts: {ITEM.LASTVALUE1}'
               priority: WARNING
+              manual_close: 'YES'
               description: 'Oxidized service has restarted at least {$OXIDIZED.SERVICE.MAX_RESTARTS} times in the last 15 minutes.'
               tags:
                 - tag: scope
@@ -142,6 +145,7 @@ zabbix_export:
               expression: 'nodata(/Oxidized by Zabbix agent 2/oxidized.collector.ts,{$OXIDIZED.COLLECTOR.NODATA})=1'
               name: 'Oxidized: Collector data is missing (nodata for {$OXIDIZED.COLLECTOR.NODATA})'
               priority: HIGH
+              manual_close: 'YES'
               description: 'No data has been received from oxidized-zabbix-collector within {$OXIDIZED.COLLECTOR.NODATA}. Check zabbix-agent2, permissions on /var/lib/oxidized-zabbix, and Python.'
               tags:
                 - tag: scope
@@ -171,6 +175,7 @@ zabbix_export:
               name: 'Oxidized: Corrupt state files detected'
               opdata: 'Corrupt files: {ITEM.LASTVALUE1}'
               priority: WARNING
+              manual_close: 'YES'
               description: 'One or more node state files in /var/lib/oxidized-zabbix/nodes could not be parsed and were skipped.'
               tags:
                 - tag: scope
@@ -238,6 +243,7 @@ zabbix_export:
               name: 'Oxidized: All devices failed backup'
               opdata: 'Failed: {ITEM.LASTVALUE1} / Total: {ITEM.LASTVALUE3}'
               priority: HIGH
+              manual_close: 'YES'
               description: 'Every tracked device failed on its latest backup attempt. Check Oxidized server network connectivity, credentials, or SSH/Telnet environment.'
               dependencies:
                 - name: 'Oxidized: Service {$OXIDIZED.SERVICE.NAME} is not active'
@@ -271,6 +277,7 @@ zabbix_export:
               expression: 'max(/Oxidized by Zabbix agent 2/oxidized.cycle.last_done,{$OXIDIZED.CYCLE.MAX_AGE})=0 and nodata(/Oxidized by Zabbix agent 2/oxidized.cycle.last_done,{$OXIDIZED.CYCLE.MAX_AGE})=0'
               name: 'Oxidized: No backup cycle has completed yet'
               priority: WARNING
+              manual_close: 'YES'
               description: 'Oxidized monitoring has been active for at least {$OXIDIZED.CYCLE.MAX_AGE}s without any completed nodes_done hook event.'
               dependencies:
                 - name: 'Oxidized: Service {$OXIDIZED.SERVICE.NAME} is not active'
@@ -304,6 +311,7 @@ zabbix_export:
               name: 'Oxidized: Backup cycle stalled (no nodes_done for > {$OXIDIZED.CYCLE.MAX_AGE}s)'
               opdata: 'Age: {ITEM.LASTVALUE2}'
               priority: HIGH
+              manual_close: 'YES'
               description: 'Oxidized has not completed a full backup cycle (nodes_done) within the expected window. The worker may be hung or overloaded.'
               dependencies:
                 - name: 'Oxidized: Service {$OXIDIZED.SERVICE.NAME} is not active'
@@ -630,6 +638,7 @@ zabbix_export:
               event_name: 'Oxidized [{#OX.NODE}] ({#OX.IP}): Backup failed ({ITEM.VALUE1}) - {?last(//oxidized.node.err_reason["{#OX.NODE}"])}'
               opdata: 'Status: {ITEM.LASTVALUE1} | Fails: {ITEM.LASTVALUE2} | Group: {#OX.GROUP} | Model: {#OX.MODEL}'
               priority: AVERAGE
+              manual_close: 'YES'
               description: 'Oxidized failed to pull the configuration from device {#OX.NODE} ({#OX.IP}, group {#OX.GROUP}, model {#OX.MODEL}) for {$OXIDIZED.FAIL.CONSECUTIVE:"{#OX.GROUP}"} or more consecutive attempts.'
               dependencies:
                 - name: 'Oxidized: All devices failed backup'
@@ -646,6 +655,7 @@ zabbix_export:
               name: 'Oxidized [{#OX.NODE}]: Backup is outdated (> {$OXIDIZED.BACKUP.MAX_AGE:"{#OX.GROUP}"}s)'
               opdata: 'Age: {ITEM.LASTVALUE2}'
               priority: WARNING
+              manual_close: 'YES'
               description: 'No successful configuration backup has been recorded for {#OX.NODE} ({#OX.IP}) within {$OXIDIZED.BACKUP.MAX_AGE:"{#OX.GROUP}"} seconds.'
               dependencies:
                 - name: 'Oxidized: Service {$OXIDIZED.SERVICE.NAME} is not active'
@@ -662,6 +672,7 @@ zabbix_export:
               name: 'Oxidized [{#OX.NODE}]: Never backed up successfully'
               opdata: 'Consecutive fails: {ITEM.LASTVALUE2}'
               priority: WARNING
+              manual_close: 'YES'
               description: 'Device {#OX.NODE} ({#OX.IP}) has never completed a successful backup since monitoring started.'
               dependencies:
                 - name: 'Oxidized: All devices failed backup'
@@ -679,6 +690,7 @@ zabbix_export:
               event_name: 'Oxidized [{#OX.NODE}] ({#OX.IP}): Configuration changed (commit {?last(//oxidized.node.commitref["{#OX.NODE}"])})'
               opdata: 'Last change: {ITEM.LASTVALUE1} | Group: {#OX.GROUP}'
               priority: INFO
+              manual_close: 'YES'
               description: 'Oxidized detected and stored a configuration change (post_store) for {#OX.NODE}. Auto-resolves after 180s.'
               tags:
                 - tag: scope
@@ -690,6 +702,7 @@ zabbix_export:
               name: 'Oxidized [{#OX.NODE}]: Slow backup fetch (> {$OXIDIZED.JOB.MAX_TIME:"{#OX.GROUP}"}s)'
               opdata: 'Duration: {ITEM.LASTVALUE1}'
               priority: INFO
+              manual_close: 'YES'
               description: 'Two consecutive backup fetch jobs for {#OX.NODE} took longer than {$OXIDIZED.JOB.MAX_TIME:"{#OX.GROUP}"} seconds.'
               tags:
                 - tag: scope
