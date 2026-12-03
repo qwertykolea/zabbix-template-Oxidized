@@ -110,9 +110,17 @@ class TestZabbixTemplate(unittest.TestCase):
         }
         self.assertTrue({"HIGH", "AVERAGE", "WARNING", "INFO"}.issubset(priorities))
 
-        # Ensure nodata triggers exist on collector.ts and systemd ActiveState
+        # Ensure nodata triggers exist on collector.ts and systemd ActiveState,
+        # and that items using nodata() do not have a longer DISCARD_UNCHANGED_HEARTBEAT.
         collector_triggers = items_by_key["oxidized.collector.ts"]["triggers"]
         self.assertTrue(any("nodata(" in t["expression"] for t in collector_triggers))
+        active_state_item = items_by_key['systemd.unit.info["{$OXIDIZED.SERVICE.NAME}",ActiveState]']
+        self.assertFalse(
+            any(
+                step["type"] == "DISCARD_UNCHANGED_HEARTBEAT"
+                for step in active_state_item.get("preprocessing", [])
+            )
+        )
 
         # Ensure Configuration changed uses RECOVERY_EXPRESSION
         cfg_chg = [t for t in lld["trigger_prototypes"] if "Configuration changed" in t["name"]][0]
