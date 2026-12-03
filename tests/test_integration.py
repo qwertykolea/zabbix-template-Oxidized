@@ -110,6 +110,12 @@ class TestZabbixTemplate(unittest.TestCase):
         }
         self.assertTrue({"HIGH", "AVERAGE", "WARNING", "INFO"}.issubset(priorities))
 
+        all_triggers = list(lld["trigger_prototypes"]) + [
+            tr for it in tpl["items"] for tr in it.get("triggers", [])
+        ]
+        for tr in all_triggers:
+            self.assertEqual(tr.get("manual_close"), "YES", f"Missing manual_close on {tr['name']}")
+
         # Ensure nodata triggers exist on collector.ts and systemd ActiveState,
         # and that items using nodata() do not have a longer DISCARD_UNCHANGED_HEARTBEAT.
         collector_triggers = items_by_key["oxidized.collector.ts"]["triggers"]
