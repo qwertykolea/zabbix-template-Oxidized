@@ -214,8 +214,20 @@ def find_ruby_bin(ox_bin: str) -> str:
     return shutil.which("ruby") or ""
 
 
-def get_oxidized_version() -> str:
-    """Return installed Oxidized version string or 'unknown'."""
+def get_cached_version(state_dir: Path, key: str) -> str:
+    cycle = read_json_safe(state_dir / "cycle.json", {})
+    val = safe_str(cycle.get(key, ""), max_len=64)
+    if val and val != "unknown":
+        return val
+    return ""
+
+
+def get_oxidized_version(state_dir: Path | None = None) -> str:
+    """Return installed Oxidized version from cycle.json cache or direct binary call."""
+    if state_dir is not None:
+        cached = get_cached_version(state_dir, "oxidized_version")
+        if cached:
+            return cached
     ox_bin = find_oxidized_bin()
     if not ox_bin:
         return "unknown"
@@ -233,8 +245,12 @@ def get_oxidized_version() -> str:
         return "unknown"
 
 
-def get_oxidized_web_version() -> str:
-    """Return installed oxidized-web gem version, 'not installed', or 'unknown'."""
+def get_oxidized_web_version(state_dir: Path | None = None) -> str:
+    """Return installed oxidized-web gem version from cycle.json cache or Ruby."""
+    if state_dir is not None:
+        cached = get_cached_version(state_dir, "oxidized_web_version")
+        if cached:
+            return cached
     ruby_bin = find_ruby_bin(find_oxidized_bin())
     if not ruby_bin:
         return "unknown"
@@ -272,14 +288,14 @@ def main() -> int:
     args = parser.parse_args()
 
     load_env_overrides()
+    state_dir = get_state_dir()
     if args.oxidized_version:
-        print(get_oxidized_version())
+        print(get_oxidized_version(state_dir))
         return 0
     if args.oxidized_web_version:
-        print(get_oxidized_web_version())
+        print(get_oxidized_web_version(state_dir))
         return 0
 
-    state_dir = get_state_dir()
     if not state_dir.exists():
         print(
             f"State directory does not exist: {state_dir}",

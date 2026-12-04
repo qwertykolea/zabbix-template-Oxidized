@@ -271,7 +271,10 @@ if command -v ruby >/dev/null 2>&1; then
   log "Verified Oxidized config YAML syntax with Ruby."
 fi
 
-# 5. Verify collector runs cleanly as zabbix user (stream via stdin to avoid ARG_MAX limits)
+# 5. Seed version cache as Oxidized user and verify collector runs cleanly as zabbix user
+log "Caching Oxidized version metadata as user '${OX_USER}'..."
+su -s /bin/sh "${OX_USER}" -c "${BIN_DIR}/oxidized-zabbix-hook --refresh-versions" || warn "Could not pre-seed Oxidized version cache."
+
 log "Testing collector output as user '${ZBX_USER}'..."
 su -s /bin/sh "${ZBX_USER}" -c "${BIN_DIR}/oxidized-zabbix-collector" \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "summary" in d and "nodes" in d'

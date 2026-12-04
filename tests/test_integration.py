@@ -370,6 +370,23 @@ class TestHookAndCollector(unittest.TestCase):
         self.assertIn("core-sw-01.dc1", out_after["nodes"])
         self.assertNotIn("edge-fw-02", out_after["nodes"])
 
+    def test_cached_versions_and_user_install_gem_path(self) -> None:
+        # Simulate ~/.local/share/gem/ruby/3.3.0/bin/oxidized
+        fake_gem_root = self.state_dir / ".local" / "share" / "gem" / "ruby" / "3.3.0"
+        (fake_gem_root / "gems").mkdir(parents=True, exist_ok=True)
+        (fake_gem_root / "bin").mkdir(parents=True, exist_ok=True)
+        fake_ox_bin = fake_gem_root / "bin" / "oxidized"
+        env = self.hook.build_ruby_env(str(fake_ox_bin))
+        self.assertIn(str(fake_gem_root), env.get("GEM_PATH", ""))
+
+        # Verify collector reads cached versions from cycle.json
+        self.cycle_file.write_text(
+            json.dumps({"oxidized_version": "0.38.0", "oxidized_web_version": "0.19.0"}),
+            encoding="utf-8",
+        )
+        self.assertEqual(self.collector.get_oxidized_version(self.state_dir), "0.38.0")
+        self.assertEqual(self.collector.get_oxidized_web_version(self.state_dir), "0.19.0")
+
 
 class TestLineEndings(unittest.TestCase):
     def test_no_crlf_in_linux_files(self) -> None:

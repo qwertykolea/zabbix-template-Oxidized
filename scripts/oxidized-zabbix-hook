@@ -1,9 +1,9 @@
 #!/usr/bin/python3
 """Oxidized exec hook handler for Zabbix monitoring.
 
-Persists per-node backup states and cycle telemetry atomically under
-/var/lib/oxidized-zabbix so Zabbix Agent 2 can poll them without needing
-oxidized-web or zabbix_sender.
+Persists per-node backup states, cycle telemetry, and Oxidized/oxidized-web
+versions atomically under /var/lib/oxidized-zabbix so Zabbix Agent 2 can poll
+them without needing oxidized-web, zabbix_sender, or access to ~oxidized.
 """
 
 from __future__ import annotations
@@ -12,7 +12,13 @@ import fcntl
 import hashlib
 import json
 import os
+try:
+    import pwd
+except ImportError:
+    pwd = None  # type: ignore[assignment]
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -22,6 +28,7 @@ from typing import Any
 CONFIG_ENV_PATH = Path("/etc/oxidized-zabbix/config.env")
 DEFAULT_STATE_DIR = "/var/lib/oxidized-zabbix"
 SCHEMA_VERSION = 1
+VERSION_REFRESH_SECONDS = 3600
 STATUS_MAP = {
     "success": 0,
     "fail": 1,
@@ -131,6 +138,103 @@ def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
         raise
 
 
+def build_ruby_env(ox_bin: str) -> dict[str, str]:
+    """Build an environment with HOME, PATH, and GEM_PATH for user-install gems."""
+    env = dict(os.environ)
+    env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    if ("HOME" not in env or not env["HOME"]) and pwd is not None:
+        try:
+            env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
+        except KeyError:
+            pass
+    if ox_bin:
+        bin_path = Path(ox_bin)
+        # Handle ~/.local/share/gem/ruby/<ver>/bin/oxidized -> GEM_PATH parent
+        if bin_path.parent.name == "bin":
+            gem_root = bin_path.parent.parent
+            if (gem_root / "gems").is_dir() or (gem_root / "specifications").is_dir():
+                existing = env.get("GEM_PATH", "")
+                env["GEM_PATH"] = f"{gem_root}:{existing}" if existing else str(gem_root)
+    return env
+
+
+def find_oxidized_bin() -> str:
+    configured = os.environ.get("OXIDIZED_BIN", "").strip()
+    candidates = [
+        configured,
+        shutil.which("oxidized") or "",
+        "/usr/local/bin/oxidized",
+        "/usr/bin/oxidized",
+    ]
+    return next(
+        (c for c in candidates if c and os.path.isfile(c) and os.access(c, os.X_OK)),
+        "",
+    )
+
+
+def find_ruby_bin(ox_bin: str) -> str:
+    if ox_bin and os.path.isfile(ox_bin):
+        try:
+            with open(ox_bin, "r", encoding="utf-8", errors="ignore") as fh:
+                first_line = fh.readline().strip()
+            if first_line.startswith("#!"):
+                shebang = first_line[2:].strip().split()
+                if shebang and "env" not in os.path.basename(shebang[0]):
+                    if os.path.isfile(shebang[0]) and os.access(shebang[0], os.X_OK):
+                        return shebang[0]
+        except OSError:
+            pass
+    return shutil.which("ruby") or "/usr/bin/ruby"
+
+
+def detect_versions() -> tuple[str, str]:
+    """Detect (oxidized_version, oxidized_web_version) in the current user context."""
+    ox_bin = find_oxidized_bin()
+    env = build_ruby_env(ox_bin)
+    ox_ver = "unknown"
+    web_ver = "unknown"
+
+    if ox_bin:
+        try:
+            res = subprocess.run(
+                [ox_bin, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                env=env,
+                check=False,
+            )
+            lines = (res.stdout or res.stderr or "").strip().splitlines()
+            if res.returncode == 0 and lines:
+                ox_ver = lines[0].strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    ruby_bin = find_ruby_bin(ox_bin)
+    if ruby_bin and os.path.isfile(ruby_bin):
+        ruby_code = (
+            'begin; require "rubygems"; '
+            'puts Gem::Specification.find_by_name("oxidized-web").version.to_s; '
+            'rescue Gem::LoadError; puts "not installed"; end'
+        )
+        try:
+            res = subprocess.run(
+                [ruby_bin, "-e", ruby_code],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                env=env,
+                check=False,
+            )
+            lines = (res.stdout or "").strip().splitlines()
+            if res.returncode == 0 and lines:
+                web_ver = lines[0].strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    return ox_ver, web_ver
+
+
 def default_cycle() -> dict[str, Any]:
     return {
         "schema": SCHEMA_VERSION,
@@ -138,7 +242,24 @@ def default_cycle() -> dict[str, Any]:
         "cycle_started_ts": 0,
         "last_cycle_done_ts": 0,
         "last_cycle_duration": 0.0,
+        "oxidized_version": "",
+        "oxidized_web_version": "",
+        "versions_ts": 0,
     }
+
+
+def maybe_refresh_versions(cycle: dict[str, Any], now: int) -> bool:
+    versions_ts = int(cycle.get("versions_ts", 0))
+    has_versions = bool(cycle.get("oxidized_version")) and bool(
+        cycle.get("oxidized_web_version")
+    )
+    if has_versions and (now - versions_ts) < VERSION_REFRESH_SECONDS:
+        return False
+    ox_ver, web_ver = detect_versions()
+    cycle["oxidized_version"] = ox_ver
+    cycle["oxidized_web_version"] = web_ver
+    cycle["versions_ts"] = now
+    return True
 
 
 def handle_node_event(
@@ -150,9 +271,12 @@ def handle_node_event(
 
     cycle = read_json(cycle_file, default_cycle())
     current_cycle_id = int(cycle.get("cycle_id", 0))
+    cycle_changed = maybe_refresh_versions(cycle, now)
     if int(cycle.get("cycle_started_ts", 0)) == 0:
         cycle["schema"] = SCHEMA_VERSION
         cycle["cycle_started_ts"] = now
+        cycle_changed = True
+    if cycle_changed:
         write_json_atomic(cycle_file, cycle)
 
     node_path = nodes_dir / node_filename(node_name)
@@ -220,12 +344,16 @@ def handle_nodes_done(nodes_dir: Path, cycle_file: Path, now: int) -> None:
     started_ts = int(cycle.get("cycle_started_ts", 0))
     duration = round(max(0, now - started_ts), 3) if started_ts > 0 else 0.0
 
+    maybe_refresh_versions(cycle, now)
     new_cycle = {
         "schema": SCHEMA_VERSION,
         "cycle_id": cycle_id,
         "cycle_started_ts": 0,
         "last_cycle_done_ts": now,
         "last_cycle_duration": float(duration),
+        "oxidized_version": str(cycle.get("oxidized_version", "")),
+        "oxidized_web_version": str(cycle.get("oxidized_web_version", "")),
+        "versions_ts": int(cycle.get("versions_ts", 0)),
     }
     write_json_atomic(cycle_file, new_cycle)
 
@@ -244,7 +372,8 @@ def handle_nodes_done(nodes_dir: Path, cycle_file: Path, now: int) -> None:
 def main() -> int:
     load_env_overrides()
     event = os.environ.get("OX_EVENT", "").strip()
-    if not event:
+    refresh_only = "--refresh-versions" in sys.argv[1:]
+    if not event and not refresh_only:
         return 0
 
     state_dir = get_state_dir()
@@ -259,7 +388,12 @@ def main() -> int:
     lock_fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o640)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        if event in ("node_success", "node_fail", "post_store"):
+        if refresh_only:
+            cycle = read_json(cycle_file, default_cycle())
+            cycle["versions_ts"] = 0
+            maybe_refresh_versions(cycle, now)
+            write_json_atomic(cycle_file, cycle)
+        elif event in ("node_success", "node_fail", "post_store"):
             handle_node_event(event, nodes_dir, cycle_file, now)
         elif event == "nodes_done":
             handle_nodes_done(nodes_dir, cycle_file, now)
