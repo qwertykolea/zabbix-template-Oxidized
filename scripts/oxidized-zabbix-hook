@@ -194,7 +194,31 @@ def detect_versions() -> tuple[str, str]:
     ox_ver = "unknown"
     web_ver = "unknown"
 
-    if ox_bin:
+    ruby_bin = find_ruby_bin(ox_bin)
+    if ruby_bin and os.path.isfile(ruby_bin):
+        ruby_code = (
+            'require "rubygems"; '
+            '%w[oxidized oxidized-web].each do |g|; '
+            'begin; puts Gem::Specification.find_by_name(g).version.to_s; '
+            'rescue Gem::LoadError; puts(g == "oxidized-web" ? "not installed" : "unknown"); end; '
+            'end'
+        )
+        try:
+            res = subprocess.run(
+                [ruby_bin, "-e", ruby_code],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                env=env,
+                check=False,
+            )
+            lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+            if res.returncode == 0 and len(lines) >= 2:
+                ox_ver, web_ver = lines[0], lines[1]
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    if ox_ver == "unknown" and ox_bin:
         try:
             res = subprocess.run(
                 [ox_bin, "--version"],
@@ -207,28 +231,6 @@ def detect_versions() -> tuple[str, str]:
             lines = (res.stdout or res.stderr or "").strip().splitlines()
             if res.returncode == 0 and lines:
                 ox_ver = lines[0].strip()
-        except (OSError, subprocess.SubprocessError):
-            pass
-
-    ruby_bin = find_ruby_bin(ox_bin)
-    if ruby_bin and os.path.isfile(ruby_bin):
-        ruby_code = (
-            'begin; require "rubygems"; '
-            'puts Gem::Specification.find_by_name("oxidized-web").version.to_s; '
-            'rescue Gem::LoadError; puts "not installed"; end'
-        )
-        try:
-            res = subprocess.run(
-                [ruby_bin, "-e", ruby_code],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                env=env,
-                check=False,
-            )
-            lines = (res.stdout or "").strip().splitlines()
-            if res.returncode == 0 and lines:
-                web_ver = lines[0].strip()
         except (OSError, subprocess.SubprocessError):
             pass
 

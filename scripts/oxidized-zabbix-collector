@@ -223,12 +223,32 @@ def get_cached_version(state_dir: Path, key: str) -> str:
 
 
 def get_oxidized_version(state_dir: Path | None = None) -> str:
-    """Return installed Oxidized version from cycle.json cache or direct binary call."""
+    """Return installed Oxidized version from cycle.json cache, RubyGems, or binary."""
     if state_dir is not None:
         cached = get_cached_version(state_dir, "oxidized_version")
         if cached:
             return cached
     ox_bin = find_oxidized_bin()
+    ruby_bin = find_ruby_bin(ox_bin)
+    if ruby_bin:
+        ruby_code = (
+            'begin; require "rubygems"; '
+            'puts Gem::Specification.find_by_name("oxidized").version.to_s; '
+            'rescue Gem::LoadError; puts "unknown"; end'
+        )
+        try:
+            res = subprocess.run(
+                [ruby_bin, "-e", ruby_code],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            out = (res.stdout or "").strip().splitlines()
+            if res.returncode == 0 and out and out[0].strip() != "unknown":
+                return out[0].strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
     if not ox_bin:
         return "unknown"
     try:
